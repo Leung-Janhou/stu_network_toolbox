@@ -10,11 +10,11 @@
 ;         "D:\Inno Setup 6\ISCC.exe" installer.iss
 ;
 ;  产物:
-;    Output/汕头大学网络工具箱-Setup-1.0.2.exe
+;    Output/汕头大学网络工具箱-Setup-1.0.3.exe
 ; ===========================================================================
 
 #define MyAppName "汕头大学网络工具箱"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.3"
 #define MyAppPublisher "Leung Janhou (Liang Renhao 梁仁豪)"
 #define MyAppExeName "汕头大学网络工具箱.exe"
 
@@ -26,8 +26,8 @@ AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppCopyright=Copyright (C) 2026 Leung Janhou (Liang Renhao 梁仁豪)
-VersionInfoVersion=1.0.2.0
-VersionInfoProductVersion=1.0.2.0
+VersionInfoVersion=1.0.3.0
+VersionInfoProductVersion=1.0.3.0
 
 ; 默认安装目录（用户要求：默认 D 盘）
 DefaultDirName=D:\{#MyAppName}

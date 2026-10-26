@@ -17,7 +17,7 @@ from datetime import datetime
 # 配置文件 schema 版本（用于未来迭代兼容性判断）
 SCHEMA_VERSION = "1.0"
 APP_NAME = "汕头大学网络工具箱"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 APP_AUTHOR = "Leung Janhou (Liang Renhao 梁仁豪)"
 APP_COPYRIGHT = "Copyright (c) 2026 Leung Janhou. All rights reserved."
 

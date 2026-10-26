@@ -6,7 +6,7 @@ setlocal enabledelayedexpansion
 REM ============================================================
 REM   汕头大学网络工具箱 - 一键打包脚本（目录模式 + Inno Setup）
 REM ============================================================
-REM   产物：Output\汕头大学网络工具箱-Setup-1.0.2.exe
+REM   产物：Output\汕头大学网络工具箱-Setup-1.0.3.exe
 REM ============================================================
 
 set "PROJ_DIR=%~dp0"
@@ -112,14 +112,14 @@ echo ============================================
 echo   打包完成！
 echo ============================================
 echo   安装包位于:
-echo     %PROJ_DIR%Output\%APP_NAME%-Setup-1.0.2.exe
+echo     %PROJ_DIR%Output\%APP_NAME%-Setup-1.0.3.exe
 echo.
 echo   PyInstaller 目录位于:
 echo     %PROJ_DIR%dist\%APP_NAME%\
 echo ============================================
 echo.
 
-if exist "Output\%APP_NAME%-Setup-1.0.2.exe" (
+if exist "Output\%APP_NAME%-Setup-1.0.3.exe" (
     explorer "Output"
 )
 

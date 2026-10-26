@@ -1,6 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 # 作者 Author: Leung Janhou (Liang Renhao 梁仁豪)  |  Copyright (c) 2026 Leung Janhou. All rights reserved.
-"""PyInstaller 打包配置脚本 - 汕头大学网络工具箱 v1.0.2（目录模式 --onedir）
+"""PyInstaller 打包配置脚本 - 汕头大学网络工具箱 v1.0.3（目录模式 --onedir）
+
+v1.0.3 更新：
+- 清除全部内置默认配置（服务器地址/账号等），首次使用按 README「配置说明」填写
+- 界面与安装包全面嵌入作者信息（关于栏 / 窗口标题 / 托盘 / 安装包属性）
+- 未配置校园网 IP 白名单时给出友好提示
+- 网络探测改用中立公共地址
 
 v1.0.2 更新：
 - 主页添加每模块控制按钮（登录/登出/联网测试/隧道启停/挂载启停）
