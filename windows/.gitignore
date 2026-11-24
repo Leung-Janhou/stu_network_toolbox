@@ -1,0 +1,44 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ===== 虚拟环境 =====
+.venv/
+venv/
+env/
+ENV/
+
+# ===== PyInstaller 构建产物 =====
+build/
+dist/
+*.manifest
+
+# ===== Inno Setup 安装包输出 =====
+Output/
+*.iss.bak
+
+# ===== 运行时生成 =====
+*.log
+
+# ===== 作者私有存档（默认配置备份，严禁入库） =====
+/默认配置存档.md
+
+# ===== 旧版本归档（含旧版默认配置与凭据，严禁入库/严禁发布） =====
+/archive/
+
+# ===== IDE / 编辑器 =====
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ===== 操作系统 =====
+Thumbs.db
+desktop.ini
+.DS_Store
