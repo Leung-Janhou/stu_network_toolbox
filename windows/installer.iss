@@ -93,7 +93,10 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "
 ; 开始菜单卸载快捷方式
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; Comment: "卸载 {#MyAppName}"
 ; 桌面快捷方式（指定图标，仅在用户勾选 desktopicon 任务时创建）
-Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon; Comment: "启动 {#MyAppName}"
+; 使用 {autodesktop}：管理员安装时=公共桌面（所有用户可见），普通权限安装时=当前用户桌面。
+; 不能用 {commondesktop}：PrivilegesRequired=lowest 时无管理员权限，写公共桌面会失败
+; （IPersistFile::Save 错误 0x80070005 拒绝访问）。
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon; Comment: "启动 {#MyAppName}"
 
 [Run]
 ; 安装完成后立即启动（仅在用户勾选 runapp 任务时）
