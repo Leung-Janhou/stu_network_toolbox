@@ -26,12 +26,12 @@ from datetime import datetime
 SCHEMA_VERSION = "1.1-linux"
 APP_NAME = "汕头大学网络工具箱"
 APP_PLATFORM = "Linux"
-APP_VERSION = "1.0.3-linux.2"
+APP_VERSION = "1.0.4-linux.1"
 APP_AUTHOR = "Leung Janhou (Liang Renhao 梁仁豪)"
 APP_COPYRIGHT = "Copyright (c) 2026 Leung Janhou. All rights reserved."
 
 # 支持的导出模块
-EXPORTABLE_MODULES = ("tunnels", "accounts", "mounts", "global")
+EXPORTABLE_MODULES = ("tunnels", "accounts", "mounts", "smb_mounts", "global")
 
 
 # 默认隧道配置
@@ -110,6 +110,31 @@ DEFAULT_GLOBAL = {
     "schedule_retry_interval": 5,
     "schedule_login_on_launch": True,
     "schedule_auto_reconnect": True,
+    # 总览页显示的状态卡片（可选值: "auth" 校园网认证 / "tunnel" SSH 隧道 /
+    # "mount" SSHFS 挂载 / "smb" SMB 挂载），在设置页勾选
+    "overview_cards": ["auth", "tunnel", "smb"],
+    # 重复启动时的行为（"activate" 唤起已运行的主窗口 / "notify" 弹窗提示已在运行）
+    "duplicate_launch_action": "activate",
+}
+
+
+# 默认 SMB 挂载配置（pkexec + mount.cifs，挂载点支持含空格路径）
+DEFAULT_SMB_MOUNT = {
+    "id": "",
+    "name": "新 SMB 挂载",
+    "enabled": True,
+    "server_path": "",             # //服务器/共享名，如 //192.168.82.1/ProjectWoking
+    "username": "",                # SMB 账号
+    "password": "",                # 明文（挂载时写临时凭据文件，用完即删）
+    "domain": "",                  # 域 / 工作组（可选）
+    "mount_point": "",             # 本地挂载点（绝对路径，支持含空格）
+    "vers": "auto",                # SMB 协议版本：auto/3.1.1/3.0/2.1/2.0/1.0
+    "extra_options": "",           # 追加到 -o 的选项（逗号分隔），如 mfsymlinks,uid=1000
+    "check_path": "",              # 挂载验证子路径（留空仅检测挂载点）
+    "auto_remount": True,
+    "remount_interval": 5,
+    "max_remount": 0,              # 0=无限
+    "max_remount_interval": 30,
 }
 
 
@@ -118,6 +143,7 @@ def get_default_config():
         "tunnels": [],
         "accounts": [],
         "mounts": [],
+        "smb_mounts": [],
         "global": deepcopy(DEFAULT_GLOBAL),
     }
 
@@ -133,6 +159,10 @@ def _new_account_id():
 
 def _new_mount_id():
     return f"mount_{uuid.uuid4().hex[:8]}"
+
+
+def _new_smb_mount_id():
+    return f"smb_{uuid.uuid4().hex[:8]}"
 
 
 # ---------------- 工厂函数 ----------------
@@ -154,6 +184,13 @@ def create_mount_template():
     """创建一个带新 ID 的挂载配置模板"""
     m = deepcopy(DEFAULT_MOUNT)
     m["id"] = _new_mount_id()
+    return m
+
+
+def create_smb_mount_template():
+    """创建一个带新 ID 的 SMB 挂载配置模板"""
+    m = deepcopy(DEFAULT_SMB_MOUNT)
+    m["id"] = _new_smb_mount_id()
     return m
 
 
@@ -279,6 +316,8 @@ class ConfigManager:
                     self.config["mounts"] = [
                         _normalize_mount(m) for m in loaded["mounts"]
                     ]
+                if "smb_mounts" in loaded:
+                    self.config["smb_mounts"] = loaded["smb_mounts"]
                 if "global" in loaded:
                     self.config["global"].update(loaded["global"])
                     _normalize_global_settings(self.config["global"])
@@ -427,6 +466,43 @@ class ConfigManager:
             return True
         return False
 
+    # ---------- SMB 挂载操作 ----------
+    def get_smb_mounts(self):
+        return self.config.get("smb_mounts", [])
+
+    def get_smb_mount(self, mount_id):
+        for m in self.config.get("smb_mounts", []):
+            if m.get("id") == mount_id:
+                return m
+        return None
+
+    def add_smb_mount(self, mount):
+        if not mount.get("id"):
+            mount["id"] = _new_smb_mount_id()
+        for k, v in DEFAULT_SMB_MOUNT.items():
+            mount.setdefault(k, v)
+        self.config.setdefault("smb_mounts", []).append(mount)
+        self.save()
+        return mount["id"]
+
+    def update_smb_mount(self, mount_id, updates):
+        for m in self.config.get("smb_mounts", []):
+            if m["id"] == mount_id:
+                m.update(updates)
+                self.save()
+                return True
+        return False
+
+    def delete_smb_mount(self, mount_id):
+        before = len(self.config.get("smb_mounts", []))
+        self.config["smb_mounts"] = [
+            m for m in self.config.get("smb_mounts", []) if m["id"] != mount_id
+        ]
+        if len(self.config["smb_mounts"]) < before:
+            self.save()
+            return True
+        return False
+
     # ---------- 全局设置 ----------
     def get_global(self, key=None, default=None):
         g = self.config.get("global", {})
@@ -499,7 +575,7 @@ class ConfigManager:
         返回 (success: bool, stats: dict, errors: list)
         """
         errors = []
-        stats = {"tunnels": 0, "accounts": 0, "mounts": 0, "global": 0}
+        stats = {"tunnels": 0, "accounts": 0, "mounts": 0, "smb_mounts": 0, "global": 0}
 
         # 兼容两种格式：规范化格式 {schema_version, data} 或简化格式 {tunnels: [...]}
         if isinstance(payload, dict) and "data" in payload and "schema_version" in payload:

@@ -90,7 +90,7 @@ Version: $VERSION
 Architecture: $ARCH
 Maintainer: $MAINTAINER
 Installed-Size: $SIZE_KB
-Depends: openssh-client, sshfs
+Depends: openssh-client, sshfs, cifs-utils
 Section: net
 Priority: optional
 Description: 汕头大学网络工具箱（Linux 版）

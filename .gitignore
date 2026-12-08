@@ -36,6 +36,9 @@ dist/
 *.swp
 *.swo
 
+# ===== AI 会话产物 =====
+.zcode/
+
 # ===== 操作系统 =====
 Thumbs.db
 desktop.ini

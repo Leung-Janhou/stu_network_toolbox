@@ -15,8 +15,9 @@ if getattr(sys, "frozen", False):
 else:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtCore import QTimer
+from PySide6.QtNetwork import QLocalServer, QLocalSocket  # Qt6 起从 QtCore 移到 QtNetwork
 from PySide6.QtGui import QIcon, QPalette, QColor
 
 from config import ConfigManager
@@ -37,6 +38,42 @@ def get_app_icon():
         if os.path.exists(icon_path):
             return QIcon(icon_path)
     return QIcon()
+
+
+# 单实例通识名（含 uid，避免同机多用户同名冲突；Windows 无 getuid 时回退 0）
+_SINGLE_INSTANCE_NAME = f"stu_network_toolbox_{getattr(os, 'getuid', lambda: 0)()}"
+
+
+def _connect_to_existing(timeout_ms=300):
+    """尝试连接已运行实例的单实例服务；成功则发送唤起请求并返回 True"""
+    sock = QLocalSocket()
+    sock.connectToServer(_SINGLE_INSTANCE_NAME)
+    if not sock.waitForConnected(timeout_ms):
+        return False
+    sock.write(b"activate\n")
+    sock.waitForBytesWritten(timeout_ms)
+    sock.disconnectFromServer()
+    return True
+
+
+def _on_single_instance_connection(server, activate_callback):
+    """处理第二实例发来的唤起请求"""
+    sock = server.nextPendingConnection()
+    if sock:
+        sock.waitForReadyRead(300)  # 读取握手内容后断开
+        sock.disconnectFromServer()
+    activate_callback()
+
+
+def _start_single_instance_server(activate_callback):
+    """以首实例身份启动单实例服务，返回 server（调用方需保活引用）"""
+    QLocalServer.removeServer(_SINGLE_INSTANCE_NAME)  # 清理崩溃残留的 socket 文件
+    server = QLocalServer()
+    server.newConnection.connect(
+        lambda: _on_single_instance_connection(server, activate_callback)
+    )
+    server.listen(_SINGLE_INSTANCE_NAME)
+    return server
 
 
 def main():
@@ -68,14 +105,31 @@ def main():
     # 设置应用图标（优先 icon.png，多尺寸自动适配）
     app.setWindowIcon(get_app_icon())
 
-    # 初始化核心组件
+    # 初始化核心组件（先于单实例检查：分流行为需要读配置）
     config_manager = ConfigManager()
+
+    # 单实例检测：已有实例运行时按设置分流（唤起主窗口 / 弹窗提示），不再打开第二份程序
+    if _connect_to_existing():
+        if config_manager.get_global("duplicate_launch_action", "activate") == "notify":
+            QMessageBox.warning(
+                None, "汕头大学网络工具箱",
+                "程序已在运行（可能已最小化到系统托盘）。\n请从托盘图标打开主窗口。"
+            )
+        sys.exit(0)
 
     # 创建托盘
     tray = TrayIcon()
 
     # 创建主窗口
     window = MainWindow(config_manager, tray)
+
+    # 首实例：启动单实例服务，第二实例连入时把主窗口拉到前台
+    def _raise_main_window():
+        window.showNormal()
+        window.activateWindow()
+        window.raise_()
+
+    single_server = _start_single_instance_server(_raise_main_window)
 
     # 托盘信号 → 主窗口行为
     tray.show_window_requested.connect(window.showNormal)
@@ -87,7 +141,7 @@ def main():
     window.show()
 
     # 启动时自动执行联动（如果设置中开启）
-    if config_manager.get_global("auto_linkage_on_launch", False):
+    if config_manager.get_global("auto_start_on_launch", False):
         QTimer.singleShot(2000, window.auto_linkage)
 
     exit_code = app.exec()
