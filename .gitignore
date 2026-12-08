@@ -38,6 +38,7 @@ dist/
 
 # ===== AI 会话产物 =====
 .zcode/
+.git.cifs-bak/
 
 # ===== 操作系统 =====
 Thumbs.db

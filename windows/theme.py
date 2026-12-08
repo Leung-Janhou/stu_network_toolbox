@@ -440,7 +440,7 @@ def success_button_style():
     """成功/保存按钮样式（薄荷绿）"""
     return (
         f"background-color: {MACARON_GREEN}; color: #2D5F3F; "
-        f"padding: 6px 16px; font-weight: bold; "
+        f"padding: 8px 20px; font-size: 14px; font-weight: bold; "
         f"border: none; border-radius: 6px;"
     )
 
@@ -449,7 +449,7 @@ def danger_button_style():
     """危险/删除按钮样式（珊瑚红）"""
     return (
         f"background-color: {MACARON_CORAL}; color: white; "
-        f"padding: 6px 16px; "
+        f"padding: 8px 20px; font-size: 14px; font-weight: bold; "
         f"border: none; border-radius: 6px;"
     )
 
