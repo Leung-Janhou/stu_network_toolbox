@@ -224,6 +224,10 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._load_settings()
 
+        # 启动接管扫描：配置开启 auto_adopt 且已存在匹配挂载的，静默纳入监控
+        # （上次运行遗留的挂载重启后直接显示「已挂载」，无需手动点挂载）
+        self.smb_manager.adopt_existing_mounts()
+
         # 信号连接：认证成功 → 自动启动隧道和挂载
         self.scheduler.auth_result.connect(self._on_auth_result)
 
@@ -352,6 +356,8 @@ class MainWindow(QMainWindow):
         auth_btn_row.addWidget(self.btn_home_auth_check)
         self.card_auth["btn_row_layout"] = auth_btn_row
         self.card_auth["frame_v"].addLayout(auth_btn_row)
+        self._equalize_buttons(self.btn_home_auth_login, self.btn_home_auth_logout,
+                               self.btn_home_auth_check)
         # 联网状态标签
         self.lbl_home_net_status = QLabel("外网: 检测中...")
         self.lbl_home_net_status.setStyleSheet(
@@ -376,6 +382,7 @@ class MainWindow(QMainWindow):
         tunnel_btn_row.addWidget(self.btn_home_tunnel_stop)
         self.card_tunnel["btn_row_layout"] = tunnel_btn_row
         self.card_tunnel["frame_v"].addLayout(tunnel_btn_row)
+        self._equalize_buttons(self.btn_home_tunnel_start, self.btn_home_tunnel_stop)
         cards_row.addWidget(self.card_tunnel["frame"], 1)
 
         # SSHFS 挂载卡片（淡紫）+ 操作按钮
@@ -394,6 +401,7 @@ class MainWindow(QMainWindow):
         mount_btn_row.addWidget(self.btn_home_mount_stop)
         self.card_mount["btn_row_layout"] = mount_btn_row
         self.card_mount["frame_v"].addLayout(mount_btn_row)
+        self._equalize_buttons(self.btn_home_mount_start, self.btn_home_mount_stop)
         cards_row.addWidget(self.card_mount["frame"], 1)
 
         # SMB 挂载卡片（薄荷）+ 操作按钮
@@ -412,6 +420,7 @@ class MainWindow(QMainWindow):
         smb_btn_row.addWidget(self.btn_home_smb_stop)
         self.card_smb["btn_row_layout"] = smb_btn_row
         self.card_smb["frame_v"].addLayout(smb_btn_row)
+        self._equalize_buttons(self.btn_home_smb_start, self.btn_home_smb_stop)
         cards_row.addWidget(self.card_smb["frame"], 1)
 
         layout.addLayout(cards_row)
@@ -464,6 +473,19 @@ class MainWindow(QMainWindow):
         self.net_check_timer.start(30000)
         # 启动后立即检测一次
         self._on_home_auth_check()
+
+    def _equalize_buttons(self, *buttons):
+        """强制统一同一行操作按钮的尺寸
+
+        primary/danger/success 三套样式的 padding 与 font-size 不同
+        （primary 8px 20px + 14px 字号，danger 6px 16px 无字号），sizeHint
+        不一致导致布局分配的宽度/高度不同——只设 minimum 会被 sizeHint
+        绕过，必须 setFixedSize 上下限一起锁死。以本行最大 sizeHint 为准。
+        """
+        h = max(b.sizeHint().height() for b in buttons)
+        w = max(b.sizeHint().width() for b in buttons)
+        for b in buttons:
+            b.setFixedSize(w, h)
 
     def _make_status_card(self, title_text, accent_color, title_text_color):
         """创建单个状态卡片（QFrame + 内部布局）
@@ -1397,7 +1419,7 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.Yes:
             return
         self._log("[主页] 卸载所有 SMB 挂载")
-        self.smb_manager.stop_all()
+        self.smb_manager.stop_all(unmount=True)
 
     # ---------------- 窗口关闭行为 ----------------
     def closeEvent(self, event):

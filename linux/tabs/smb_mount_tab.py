@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 from config import create_smb_mount_template
 from smb_mount.worker import (
     STATUS_STOPPED, STATUS_MOUNTING, STATUS_MOUNTED,
-    STATUS_REMOUNTING, STATUS_ERROR, STATUS_EXTERNAL
+    STATUS_REMOUNTING, STATUS_ERROR, STATUS_EXTERNAL,
+    check_ownership, normalize_mount_point,
 )
 from theme import (
     primary_button_style, success_button_style, danger_button_style,
@@ -120,8 +121,12 @@ class SmbMountTab(QWidget):
         self.btn_start.clicked.connect(self._on_start_mount)
         self.btn_stop = QPushButton("卸载")
         self.btn_stop.clicked.connect(self._on_stop_mount)
+        self.btn_force_stop = QPushButton("强制卸载")
+        self.btn_force_stop.clicked.connect(self._on_force_stop_mount)
+        self.btn_force_stop.setStyleSheet(danger_button_style())
         btn_row2.addWidget(self.btn_start)
         btn_row2.addWidget(self.btn_stop)
+        btn_row2.addWidget(self.btn_force_stop)
         left_layout.addLayout(btn_row2)
 
         btn_row3 = QHBoxLayout()
@@ -225,6 +230,10 @@ class SmbMountTab(QWidget):
         self.chk_auto_remount.setChecked(True)
         form.addRow("", self.chk_auto_remount)
 
+        self.chk_auto_adopt = QCheckBox("启动时自动接管已存在的挂载（配置匹配才接管）")
+        self.chk_auto_adopt.setChecked(True)
+        form.addRow("", self.chk_auto_adopt)
+
         rc_row = QHBoxLayout()
         self.input_remount_interval = QSpinBox()
         self.input_remount_interval.setRange(1, 3600)
@@ -319,6 +328,7 @@ class SmbMountTab(QWidget):
         self.input_check_path.setText(m.get("check_path", ""))
         self.chk_enabled.setChecked(m.get("enabled", True))
         self.chk_auto_remount.setChecked(m.get("auto_remount", True))
+        self.chk_auto_adopt.setChecked(m.get("auto_adopt", True))
         self.input_remount_interval.setValue(m.get("remount_interval", 5))
         self.input_max_remount.setValue(m.get("max_remount", 0))
 
@@ -338,6 +348,7 @@ class SmbMountTab(QWidget):
             "check_path": self.input_check_path.text().strip(),
             "enabled": self.chk_enabled.isChecked(),
             "auto_remount": self.chk_auto_remount.isChecked(),
+            "auto_adopt": self.chk_auto_adopt.isChecked(),
             "remount_interval": self.input_remount_interval.value(),
             "max_remount": self.input_max_remount.value(),
         }
@@ -367,7 +378,8 @@ class SmbMountTab(QWidget):
             return
         reply = QMessageBox.question(
             self, "确认删除",
-            "确定要删除此 SMB 挂载配置吗？此操作不可撤销。",
+            "确定要删除此 SMB 挂载配置吗？\n\n"
+            "删除前会先卸载该挂载（安全校验通过时才执行卸载）。\n此操作不可撤销。",
             QMessageBox.Yes | QMessageBox.No
         )
         if reply != QMessageBox.Yes:
@@ -419,18 +431,93 @@ class SmbMountTab(QWidget):
         if self.smb_manager.is_running(self.current_mount_id):
             QMessageBox.information(self, "提示", "该挂载已在运行")
             return
+        # 挂载点已有 cifs 挂载且与本配置匹配 → 三选一（接管 / 卸载后重挂 / 取消）
+        cfg = self.config_manager.get_smb_mount(self.current_mount_id)
+        ok, reason, mp = check_ownership(cfg)
+        if ok:
+            box = QMessageBox(self)
+            box.setWindowTitle("检测到已存在的匹配挂载")
+            box.setText(
+                f"挂载点 {mp}\n"
+                "已存在与本配置匹配的挂载（可能为上次运行遗留）。\n\n如何处理？"
+            )
+            btn_adopt = box.addButton("接管监控", QMessageBox.AcceptRole)
+            btn_remount = box.addButton("卸载后重新挂载", QMessageBox.ActionRole)
+            btn_cancel = box.addButton("取消", QMessageBox.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == btn_adopt:
+                self.smb_manager.start_mount(self.current_mount_id, adopt=True)
+            elif clicked == btn_remount:
+                self.smb_manager.remount_after_unmount(self.current_mount_id)
+            # 取消：不动作
+            return
         self.smb_manager.start_mount(self.current_mount_id)
 
     def _on_stop_mount(self):
         if not self.current_mount_id:
             return
+        cfg = self.config_manager.get_smb_mount(self.current_mount_id) or {}
+        mp = normalize_mount_point(cfg.get("mount_point", ""))
+        reply = QMessageBox.question(
+            self, "确认卸载",
+            f"确定要卸载「{cfg.get('name', '')}」吗？\n\n挂载点: {mp}\n\n"
+            "卸载需要管理员认证；挂载点被占用时自动惰性卸载。\n"
+            "安全校验不通过（非本应用挂载）时会拒绝执行。",
+            QMessageBox.Yes | QMessageBox.No
+        )
+        if reply != QMessageBox.Yes:
+            return
         self.smb_manager.stop_mount(self.current_mount_id)
+
+    def _on_force_stop_mount(self):
+        """强制卸载当前选中挂载：仅单条入口，红字确认 + 三重守门后走 -f 递进"""
+        if not self.current_mount_id:
+            return
+        cfg = self.config_manager.get_smb_mount(self.current_mount_id)
+        if not cfg:
+            return
+        ok, reason, mp = check_ownership(cfg)
+        if not ok:
+            QMessageBox.warning(
+                self, "无法强制卸载",
+                f"安全校验未通过，已拒绝操作：\n\n{reason}\n\n"
+                "强制卸载仅对「本应用配置匹配的挂载」生效，\n"
+                "绝不触碰物理磁盘和其他渠道挂载的 SMB 盘。"
+            )
+            return
+        reply = QMessageBox.warning(
+            self, "确认强制卸载",
+            f"将对以下挂载执行强制卸载（umount → -f → -l 递进）：\n\n"
+            f"  名称: {cfg.get('name', '')}\n"
+            f"  挂载点: {mp}\n"
+            f"  服务器: {cfg.get('server_path', '')}\n\n"
+            "强制卸载会立刻掐断与服务器的连接，正在读写此盘的程序可能报错。\n\n"
+            "确定继续吗？",
+            QMessageBox.Yes | QMessageBox.No
+        )
+        if reply != QMessageBox.Yes:
+            return
+        self.smb_manager.stop_mount(self.current_mount_id, force=True)
 
     def _on_start_all(self):
         self.smb_manager.start_all()
 
     def _on_stop_all(self):
-        self.smb_manager.stop_all()
+        total = self.smb_manager.get_total_count()
+        if total == 0:
+            QMessageBox.information(self, "提示", "当前没有正在监控的挂载")
+            return
+        reply = QMessageBox.question(
+            self, "确认全部卸载",
+            f"确定要卸载全部 {total} 条挂载吗？\n\n"
+            "每条都会先通过安全校验（仅限本应用配置匹配的挂载），\n"
+            "物理磁盘和外部挂载不会被触碰；需要管理员认证。",
+            QMessageBox.Yes | QMessageBox.No
+        )
+        if reply != QMessageBox.Yes:
+            return
+        self.smb_manager.stop_all(unmount=True)
 
     def _on_clear_log(self):
         if self.current_mount_id:

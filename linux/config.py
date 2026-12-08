@@ -135,6 +135,7 @@ DEFAULT_SMB_MOUNT = {
     "remount_interval": 5,
     "max_remount": 0,              # 0=无限
     "max_remount_interval": 30,
+    "auto_adopt": True,            # 启动时自动接管已存在的匹配挂载（三重守门校验通过才接管）
 }
 
 
