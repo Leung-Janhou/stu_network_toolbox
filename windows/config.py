@@ -17,7 +17,7 @@ from datetime import datetime
 # 配置文件 schema 版本（用于未来迭代兼容性判断）
 SCHEMA_VERSION = "1.0"
 APP_NAME = "汕头大学网络工具箱"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 APP_AUTHOR = "Leung Janhou (Liang Renhao 梁仁豪)"
 APP_COPYRIGHT = "Copyright (c) 2026 Leung Janhou. All rights reserved."
 
@@ -106,6 +106,13 @@ DEFAULT_GLOBAL = {
     "schedule_retry_interval": 5,
     "schedule_login_on_launch": True,
     "schedule_auto_reconnect": True,
+    # SMB 服务管理（供 VMware 虚拟机通过网络挂载宿主机分区；不用时可一键关闭）
+    "smb_share_name": "ProjectWoking",              # 共享名（虚拟机内经 \\192.168.82.1/<共享名> 访问）
+    "smb_share_path": "F:\\",                       # 要共享的本地目录
+    "smb_fw_subnet": "192.168.82.0/24",             # 防火墙放行的子网（VMnet8 NAT 网段）
+    "smb_fw_rule": "SMB-Toolbox-VMnet8",            # 防火墙规则名
+    "smb_user": "smbshare",                         # SMB 专用本地账号（微软账号/PIN 对 SMB 不可靠，用专用账号解耦）
+    "smb_pass": "",                                 # 专用账号密码（启动共享时自动创建/更新该账号）
 }
 
 

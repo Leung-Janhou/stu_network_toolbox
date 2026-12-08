@@ -32,11 +32,13 @@ from config import (ConfigManager, EXPORTABLE_MODULES,
                     APP_NAME, APP_VERSION, APP_AUTHOR, APP_COPYRIGHT)
 from ssh_tunnel.manager import TunnelManager
 from sshfs_mount.manager import MountManager
+from smb_service.manager import SmbManager
 from net_auth.scheduler import AuthScheduler
 from net_auth.auth_worker import STATUS_SUCCESS, STATUS_FAILED, STATUS_AUTHENTICATING, STATUS_IDLE
 from tabs.ssh_tunnel_tab import SshTunnelTab
 from tabs.net_auth_tab import NetAuthTab
 from tabs.sshfs_mount_tab import SshfsMountTab
+from tabs.smb_tab import SmbTab
 from theme import (
     primary_button_style, success_button_style, danger_button_style,
     status_card_style, CARD_BORDER_COLORS,
@@ -198,9 +200,10 @@ class MainWindow(QMainWindow):
         self._logs = []  # 全局联动日志
         self._linkage_pending_steps = None  # 当前联动待执行步骤
 
-        # 初始化三个 manager
+        # 初始化各 manager
         self.tunnel_manager = TunnelManager(config_manager)
         self.mount_manager = MountManager(config_manager)
+        self.smb_manager = SmbManager(config_manager)
         self.scheduler = AuthScheduler(config_manager)
 
         # 应用 plink 路径配置
@@ -293,9 +296,11 @@ class MainWindow(QMainWindow):
         self.net_auth_tab = NetAuthTab(self.config_manager, self.scheduler)
         self.ssh_tunnel_tab = SshTunnelTab(self.config_manager, self.tunnel_manager)
         self.sshfs_mount_tab = SshfsMountTab(self.config_manager, self.mount_manager)
+        self.smb_tab = SmbTab(self.config_manager, self.smb_manager)
         self.tabs.addTab(self.net_auth_tab, "校园网认证")
         self.tabs.addTab(self.ssh_tunnel_tab, "SSH 隧道")
         self.tabs.addTab(self.sshfs_mount_tab, "SSHFS 挂载")
+        self.tabs.addTab(self.smb_tab, "SMB 服务")
 
         # 设置页
         settings_tab = QWidget()
@@ -653,11 +658,14 @@ class MainWindow(QMainWindow):
             f"作者 Author: {APP_AUTHOR}\n"
             f"{APP_COPYRIGHT}\n"
             "\n"
+            "—— v1.0.4 更新内容 ——\n"
+            "· 新增「SMB 服务」页：一键启动/关闭宿主机 SMB 服务（供 VMware 虚拟机挂载）\n"
+            "· 启动 = 服务自启 + 防火墙规则（仅限 VMware 内网）+ 创建共享；关闭 = 删共享 + 停服务\n"
+            "· 实时状态轮询（服务/445 端口/共享/防火墙规则）与运行日志\n"
+            "\n"
             "—— v1.0.3 更新内容 ——\n"
             "· 清除全部内置默认配置，首次使用按 README「配置说明」填写\n"
             "· 界面与安装包全面嵌入作者信息（本栏/窗口标题/托盘/安装包属性）\n"
-            "· 未配置校园网 IP 白名单时给出友好提示\n"
-            "· 网络探测改用中立公共地址\n"
             "\n"
             "本软件为作者个人作品，受《著作权法》保护。\n"
             "未经授权不得复制、修改、传播、二次打包或用于商业用途。"
@@ -1307,6 +1315,10 @@ class MainWindow(QMainWindow):
             pass
         try:
             self.mount_manager.cleanup()
+        except Exception:
+            pass
+        try:
+            self.smb_manager.cleanup()
         except Exception:
             pass
 
