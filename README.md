@@ -10,7 +10,7 @@
 | 目录 | 平台 | 当前版本 | 关键差异 | 文档 |
 |------|------|---------|---------|------|
 | [`windows/`](windows/) | Windows 10/11 64 位 | **v1.0.5** | 内置 plink.exe + SSHFS-Win（盘符映射）+ 注册表自启；新增当天流量实时查询/告警/时段提示、SMB 共享规则/账号与 SMB 连接页、全透明水印主题与小屏滚动；PyInstaller + Inno Setup 出 Setup.exe | [windows/README.md](windows/README.md) |
-| [`linux/`](linux/) | Linux x86_64（Debian 系） | v1.0.3-linux.2 | 系统 OpenSSH + 原生 sshfs/FUSE（目录挂载点）+ XDG Autostart；PyInstaller 打包，可出 deb；**尚未同步 Windows v1.0.5 的流量查询/告警、SMB 服务/连接等新功能** | [linux/README.md](linux/README.md) |
+| [`linux/`](linux/) | Linux x86_64（Debian 系） | **v1.0.5-linux.1** | 系统 OpenSSH + 原生 sshfs/FUSE（目录挂载点）+ XDG Autostart；已同步 v1.0.5 的流量查询/告警/时段提示、透明水印主题与四块布局；SMB 为自有挂载页（Windows 的服务/连接页不适用）；PyInstaller 打包，可出 deb | [linux/README.md](linux/README.md) |
 
 ## 目录结构
 
@@ -22,7 +22,7 @@ stu_network_toolbox/
 └── stu_flux.py          # 流量接口参考脚本（独立命令行工具）
 ```
 
-两个版本各自独立维护；配置文件互不兼容，但支持通过「设置 → 导出/导入配置」互通（Linux 版导入 Windows 配置时自动做字段迁移）。Windows 版已更新到 v1.0.5，Linux 版仍为 v1.0.3-linux.2。
+两个版本各自独立维护；配置文件互不兼容，但支持通过「设置 → 导出/导入配置」互通（Linux 版导入 Windows 配置时自动做字段迁移）。两版均已同步 v1.0.5 功能。
 
 ## 主要功能
 

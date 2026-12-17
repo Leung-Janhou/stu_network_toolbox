@@ -2,7 +2,7 @@
 
 本文档介绍汕头大学网络工具箱 **Linux 版** 的工程结构、开发环境搭建与打包发布流程。功能与使用说明请见 [README.md](README.md)。
 
-> 本版本基于 Windows 版 v1.0.3 移植，与 Windows 版（`stu_network_toolbox` 仓库）各自独立维护。
+> 本版本已与 Windows 版 v1.0.5 功能同步（1.0.5-linux.1），与 Windows 版各自独立维护。
 
 ## 目录结构
 
@@ -18,14 +18,17 @@ stu_network_toolbox_linux/
 ├── net_auth/            # 校园网认证模块（与 Windows 版完全相同）
 │   ├── auth_worker.py   #   HTTP 认证请求工作线程
 │   ├── scheduler.py     #   定时调度器
-│   └── net_monitor.py   #   网络连通性检测
+│   ├── net_monitor.py   #   网络连通性检测
+│   ├── flow_query.py    #   当天流量查询与 HTML 解析（含 TLS 回退）
+│   └── flow_monitor.py  #   流量定时查询与低流量告警
 ├── ssh_tunnel/          # SSH 隧道模块（Linux 版：系统 OpenSSH）
 │   ├── manager.py       #   多隧道统一管理
 │   └── worker.py        #   ssh 子进程管理（-N -L + ExitOnForwardFailure）
 ├── sshfs_mount/         # SSHFS 挂载模块（Linux 版：原生 sshfs/FUSE）
 │   ├── manager.py       #   多挂载统一管理
 │   └── worker.py        #   sshfs -f 子进程管理 + /proc/mounts 检测 + fusermount 卸载
-├── tabs/                # 各功能标签页 UI
+├── tabs/                # 各功能标签页 UI（含 flow_widget.py 共享流量面板）
+├── tests/               # 离线单元测试（python -m unittest discover -s tests）
 ├── icon.png / icon.ico / watermark.png  # 应用图标与校徽水印（png 为 Linux 主用）
 ├── stu-network-toolbox.desktop  # 桌面菜单模板（install.sh 填充 Exec/Icon）
 ├── install.sh           # 桌面集成安装/卸载脚本
