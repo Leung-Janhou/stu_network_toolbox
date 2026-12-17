@@ -45,6 +45,8 @@ class AuthScheduler(QObject):
         self.last_check_date = datetime.now().strftime("%Y-%m-%d")
         # 上次网络检测结果
         self.last_online = None
+        # 用户是否刚刚主动登出：为 True 时，流量查询失败不自动触发登录
+        self.manual_logout = False
         # 主定时器：每分钟检查一次时间点
         self.schedule_timer = QTimer(self)
         self.schedule_timer.timeout.connect(self._check_schedule)
@@ -113,6 +115,8 @@ class AuthScheduler(QObject):
     # ---------------- 触发登录/登出 ----------------
     def login_now(self):
         """手动/自动触发登录"""
+        # 任何登录触发（手动/定时/断线重连/流量失败补救）都解除手动登出抑制
+        self.manual_logout = False
         # 取带解码密码的账号副本
         account = self.config_manager.get_active_account(decoded=True)
         if not account:
@@ -140,6 +144,8 @@ class AuthScheduler(QObject):
 
     def logout_now(self):
         """触发登出"""
+        # 主动登出后，即使流量查询失败也不要自动重新登录
+        self.manual_logout = True
         account = self.config_manager.get_active_account(decoded=True)
         if not account:
             self._log("[登出] 无激活账号")

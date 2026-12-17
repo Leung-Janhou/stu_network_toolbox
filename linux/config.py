@@ -26,12 +26,15 @@ from datetime import datetime
 SCHEMA_VERSION = "1.1-linux"
 APP_NAME = "汕头大学网络工具箱"
 APP_PLATFORM = "Linux"
-APP_VERSION = "1.0.4-linux.1"
+APP_VERSION = "1.0.5-linux.1"
 APP_AUTHOR = "Leung Janhou (Liang Renhao 梁仁豪)"
 APP_COPYRIGHT = "Copyright (c) 2026 Leung Janhou. All rights reserved."
 
 # 支持的导出模块
 EXPORTABLE_MODULES = ("tunnels", "accounts", "mounts", "smb_mounts", "global")
+
+# 流量告警默认规则（剩余百分比阈值，1–99）
+FLOW_ALERT_RULES_DEFAULT = [20, 10, 5]
 
 
 # 默认隧道配置
@@ -110,6 +113,18 @@ DEFAULT_GLOBAL = {
     "schedule_retry_interval": 5,
     "schedule_login_on_launch": True,
     "schedule_auto_reconnect": True,
+    # 当天流量告警（v1.0.5-linux.1）：剩余百分比阈值，1–99，默认 20/10/5；
+    # 同一「日期 + 在线账号 + 档位」每天只提醒一次，状态持久化在 flow_alert_state
+    "flow_alert_enabled": True,
+    "flow_alert_rules": list(FLOW_ALERT_RULES_DEFAULT),
+    "flow_alert_state": {},
+    # 当天流量自动查询间隔（秒，10–3600，默认 30）
+    "flow_refresh_interval": 30,
+    # 每日时段提示去重状态（23:30 免费流量时段开始 / 06:30 结束请重新登录）
+    "flow_time_reminder_state": {},
+    # Linux：a.stu.edu.cn 证书链不完整，系统校验失败时允许自动回退跳过校验
+    # （回退请求会在日志明确标注；False 则严格校验、失败即报错）
+    "flow_tls_fallback": True,
     # 总览页显示的状态卡片（可选值: "auth" 校园网认证 / "tunnel" SSH 隧道 /
     # "mount" SSHFS 挂载 / "smb" SMB 挂载），在设置页勾选
     "overview_cards": ["auth", "tunnel", "smb"],
