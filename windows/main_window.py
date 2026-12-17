@@ -17,6 +17,7 @@ import os
 import sys
 import json
 import socket
+import time
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal, QTimer
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout,
     QLabel, QLineEdit, QSpinBox, QCheckBox, QPushButton, QFileDialog,
     QGroupBox, QTextEdit, QTabWidget, QMessageBox, QListWidget,
-    QListWidgetItem, QSplitter, QDialog, QFrame,
+    QListWidgetItem, QSplitter, QDialog, QFrame, QComboBox, QScrollArea,
 )
 
 from config import (ConfigManager, EXPORTABLE_MODULES,
@@ -33,19 +34,25 @@ from config import (ConfigManager, EXPORTABLE_MODULES,
 from ssh_tunnel.manager import TunnelManager
 from sshfs_mount.manager import MountManager
 from smb_service.manager import SmbManager
+from smb_service.worker import STATUS_RUNNING as SMB_STATUS_RUNNING, STATUS_STOPPED as SMB_STATUS_STOPPED
+from smb_connection.manager import SmbConnectionManager
+from smb_connection.worker import STATUS_CONNECTED as SMB_CONN_CONNECTED
 from net_auth.scheduler import AuthScheduler
 from net_auth.auth_worker import STATUS_SUCCESS, STATUS_FAILED, STATUS_AUTHENTICATING, STATUS_IDLE
+from net_auth.flow_monitor import FlowMonitor
 from tabs.ssh_tunnel_tab import SshTunnelTab
 from tabs.net_auth_tab import NetAuthTab
+from tabs.flow_widget import FlowPanel
 from tabs.sshfs_mount_tab import SshfsMountTab
 from tabs.smb_tab import SmbTab
+from tabs.smb_connection_tab import SmbConnectionTab
 from theme import (
     primary_button_style, success_button_style, danger_button_style,
     status_card_style, CARD_BORDER_COLORS,
     STATUS_COLORS, COLOR_TEXT, COLOR_TEXT_LIGHT,
     COLOR_GRAY_SOLID, COLOR_BLUE_SOLID, COLOR_GREEN_SOLID,
     COLOR_YELLOW_SOLID, COLOR_CORAL_SOLID, COLOR_PURPLE_SOLID,
-    COLOR_PINK_SOLID,
+    COLOR_PINK_SOLID, MACARON_MINT,
 )
 import autostart
 
@@ -185,6 +192,9 @@ LINKAGE_STEPS = [
     ("mount", "SSHFS 挂载"),
 ]
 
+# 流量查询失败后自动尝试登录的最小间隔（秒），避免失败时每 30 秒反复登录
+FLOW_AUTO_LOGIN_COOLDOWN = 120
+
 
 class MainWindow(QMainWindow):
     """主窗口"""
@@ -199,12 +209,21 @@ class MainWindow(QMainWindow):
         self._force_quit = False
         self._logs = []  # 全局联动日志
         self._linkage_pending_steps = None  # 当前联动待执行步骤
+        self._flow_last_login_attempt = 0.0  # 流量失败触发登录的上次时间（monotonic）
+        self._flow_login_cooldown = FLOW_AUTO_LOGIN_COOLDOWN
+        self._flow_login_attempted = False  # 当前连续失败期间是否已经借登录补救过
+        self._flow_login_ready_at = time.monotonic() + 5.0  # 启动后先让既有自动登录跑
 
         # 初始化各 manager
         self.tunnel_manager = TunnelManager(config_manager)
         self.mount_manager = MountManager(config_manager)
         self.smb_manager = SmbManager(config_manager)
+        self.smb_conn_manager = SmbConnectionManager(config_manager)
         self.scheduler = AuthScheduler(config_manager)
+        flow_interval_s = config_manager.get_global("flow_refresh_interval", 30)
+        self.flow_monitor = FlowMonitor(
+            config_manager, parent=self, interval_ms=max(10, int(flow_interval_s)) * 1000
+        )
 
         # 应用 plink 路径配置
         plink = config_manager.get_global("plink_path", "")
@@ -215,7 +234,7 @@ class MainWindow(QMainWindow):
             self.mount_manager.set_sshfs_path(sshfs)
 
         self.setWindowTitle(f"{APP_NAME} · by Leung Janhou")
-        self.resize(1000, 720)
+        self.resize(1180, 860)
 
         # v1.0.2：加载校徽水印背景（如 watermark.png 不存在则为 None）
         # 水印由 WatermarkWidget（central widget）绘制，不依赖 QMainWindow.paintEvent
@@ -227,8 +246,14 @@ class MainWindow(QMainWindow):
         # 信号连接：认证成功 → 自动启动隧道和挂载
         self.scheduler.auth_result.connect(self._on_auth_result)
 
+        # 流量监控信号 → 主页/校园网页的流量面板、日志与托盘气泡
+        self._connect_flow_signals()
+
         # 启动调度器（校园网认证定时任务）
         self.scheduler.start()
+
+        # 启动流量监控（每 30 秒查询；最小化到托盘后仍继续）
+        self.flow_monitor.start()
 
         # 启动 IP 检测定时器
         self.ip_timer = QTimer(self)
@@ -291,27 +316,111 @@ class MainWindow(QMainWindow):
         # 主窗口页（作为第一个 Tab，包含状态总览卡片 + 联动日志）
         self.overview_tab = QWidget()
         self._build_overview_tab(self.overview_tab)
-        self.tabs.addTab(self.overview_tab, "🏠 主窗口")
+        self.tabs.addTab(self._wrap_scroll(self.overview_tab), "🏠 主窗口")
 
         self.net_auth_tab = NetAuthTab(self.config_manager, self.scheduler)
         self.ssh_tunnel_tab = SshTunnelTab(self.config_manager, self.tunnel_manager)
         self.sshfs_mount_tab = SshfsMountTab(self.config_manager, self.mount_manager)
         self.smb_tab = SmbTab(self.config_manager, self.smb_manager)
+        self.smb_connection_tab = SmbConnectionTab(self.config_manager, self.smb_conn_manager)
         self.tabs.addTab(self.net_auth_tab, "校园网认证")
-        self.tabs.addTab(self.ssh_tunnel_tab, "SSH 隧道")
-        self.tabs.addTab(self.sshfs_mount_tab, "SSHFS 挂载")
-        self.tabs.addTab(self.smb_tab, "SMB 服务")
+        self._ssh_tunnel_scroll = self._wrap_scroll(self.ssh_tunnel_tab)
+        self._sshfs_mount_scroll = self._wrap_scroll(self.sshfs_mount_tab)
+        self.tabs.addTab(self._ssh_tunnel_scroll, "SSH 隧道")
+        self.tabs.addTab(self._sshfs_mount_scroll, "SSHFS 挂载")
+        self.tabs.addTab(self._wrap_scroll(self.smb_tab), "SMB 服务")
+        self.tabs.addTab(self._wrap_scroll(self.smb_connection_tab), "SMB 连接")
 
         # 设置页
         settings_tab = QWidget()
         settings_layout = QVBoxLayout(settings_tab)
         self._build_settings_form(settings_layout)
-        self.tabs.addTab(settings_tab, "设置")
+        self.tabs.addTab(self._wrap_scroll(settings_tab), "设置")
 
         main_layout.addWidget(self.tabs, 1)
 
+    @staticmethod
+    def _wrap_scroll(widget):
+        """把页面放进透明滚动区：小屏幕/全屏时内容可滚动而不被挤压重叠。"""
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; } "
+            "QScrollArea > QWidget > QWidget { background: transparent; } "
+            "QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; }"
+        )
+        scroll.setWidget(widget)
+        return scroll
+
+    def _connect_flow_signals(self):
+        """连接 FlowMonitor 与主页/校园网页的流量面板、日志、托盘。"""
+        self.home_flow_panel.refresh_requested.connect(self.flow_monitor.refresh)
+        self.net_auth_tab.flow_refresh_requested.connect(self.flow_monitor.refresh)
+        self.net_auth_tab.flow_interval_changed.connect(
+            self.flow_monitor.set_interval_seconds
+        )
+        for panel in (self.home_flow_panel, self.net_auth_tab.flow_panel):
+            self.flow_monitor.query_started.connect(panel.on_query_started)
+            self.flow_monitor.query_finished.connect(panel.on_query_finished)
+            self.flow_monitor.flow_updated.connect(panel.on_flow_updated)
+            self.flow_monitor.flow_failed.connect(panel.on_flow_failed)
+        self.flow_monitor.log_message.connect(self.net_auth_tab.append_log)
+        self.flow_monitor.linkage_log.connect(self._log)
+        self.flow_monitor.alert_triggered.connect(self._on_flow_alert)
+        self.flow_monitor.flow_updated.connect(self._on_flow_recovered)
+        self.flow_monitor.flow_failed.connect(self._on_flow_failed_for_login)
+        self.scheduler.auth_result.connect(self._on_flow_auth_result)
+
+    def _on_flow_alert(self, title, message):
+        """流量阈值告警：托盘气泡通知（日志由 FlowMonitor 同步发出）。"""
+        self.tray_icon.show_message(title, message)
+
+    def _on_flow_auth_result(self, success, message):
+        """校园网认证成功后立即刷新一次流量。"""
+        if success:
+            self.flow_monitor.refresh()
+
+    def _on_flow_recovered(self, info):
+        """流量查询恢复正常：允许下一次失败时再次尝试登录补救。"""
+        self._flow_login_attempted = False
+
+    def _on_flow_failed_for_login(self, message, not_authenticated):
+        """流量查询失败时，借助现有登录流程尝试恢复网络。
+
+        - 复用 scheduler.login_now / do_login，不另写登录实现；
+        - 用户刚刚主动登出（manual_logout）时不自动登录，避免登出后立刻被登录回去；
+        - 登录/登出线程正在运行时跳过；
+        - 一次连续失败期间只尝试一次，两次尝试至少间隔 120 秒，防止循环登录。
+        """
+        if self.scheduler.manual_logout:
+            return
+        worker = getattr(self.scheduler, "current_worker", None)
+        if worker is not None and worker.isRunning():
+            return
+        logout_worker = getattr(self.scheduler, "logout_worker", None)
+        if logout_worker is not None and logout_worker.isRunning():
+            return
+
+        account = self.config_manager.get_active_account()
+        if not account or not account.get("enabled", True):
+            return
+
+        now = time.monotonic()
+        if now < self._flow_login_ready_at:
+            return
+        if self._flow_login_attempted:
+            return
+        if now - self._flow_last_login_attempt < self._flow_login_cooldown:
+            return
+        self._flow_login_attempted = True
+        self._flow_last_login_attempt = now
+        self._log("[流量] 查询失败，尝试重新登录校园网...")
+        self.scheduler.login_now()
+
     def _build_overview_tab(self, tab_widget):
-        """构建主窗口页：3 个状态卡片 + 每模块控制按钮 + 联动日志"""
+        """构建主窗口页：4 个状态卡片 + 每模块控制按钮 + 联动日志"""
         layout = QVBoxLayout(tab_widget)
         layout.setSpacing(10)
 
@@ -324,7 +433,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
 
         # 提示
-        hint = QLabel("三个子程序的实时状态如下（每 2 秒自动刷新）：")
+        hint = QLabel("各子程序的实时状态如下（每 2 秒自动刷新）：")
         hint.setStyleSheet(f"color: {COLOR_TEXT_LIGHT}; font-size: 12px;")
         layout.addWidget(hint)
 
@@ -352,6 +461,8 @@ class MainWindow(QMainWindow):
         auth_btn_row.addWidget(self.btn_home_auth_check)
         self.card_auth["btn_row_layout"] = auth_btn_row
         self.card_auth["frame_v"].addLayout(auth_btn_row)
+        self._equalize_buttons(self.btn_home_auth_login, self.btn_home_auth_logout,
+                               self.btn_home_auth_check)
         # 联网状态标签
         self.lbl_home_net_status = QLabel("外网: 检测中...")
         self.lbl_home_net_status.setStyleSheet(
@@ -376,6 +487,7 @@ class MainWindow(QMainWindow):
         tunnel_btn_row.addWidget(self.btn_home_tunnel_stop)
         self.card_tunnel["btn_row_layout"] = tunnel_btn_row
         self.card_tunnel["frame_v"].addLayout(tunnel_btn_row)
+        self._equalize_buttons(self.btn_home_tunnel_start, self.btn_home_tunnel_stop)
         cards_row.addWidget(self.card_tunnel["frame"], 1)
 
         # SSHFS 挂载卡片（淡紫）+ 操作按钮
@@ -394,9 +506,50 @@ class MainWindow(QMainWindow):
         mount_btn_row.addWidget(self.btn_home_mount_stop)
         self.card_mount["btn_row_layout"] = mount_btn_row
         self.card_mount["frame_v"].addLayout(mount_btn_row)
+        self._equalize_buttons(self.btn_home_mount_start, self.btn_home_mount_stop)
         cards_row.addWidget(self.card_mount["frame"], 1)
 
+        # SMB 服务卡片（薄荷）—— 服务端共享状态
+        self.card_smb_service = self._make_status_card(
+            "🗃 SMB 服务", MACARON_MINT, COLOR_GREEN_SOLID
+        )
+        smb_svc_btn_row = QHBoxLayout()
+        smb_svc_btn_row.setSpacing(4)
+        self.btn_home_smb_start = QPushButton("启动服务")
+        self.btn_home_smb_start.clicked.connect(self._on_home_smb_start)
+        self.btn_home_smb_start.setStyleSheet(primary_button_style())
+        self.btn_home_smb_stop = QPushButton("关闭服务")
+        self.btn_home_smb_stop.clicked.connect(self._on_home_smb_stop)
+        self.btn_home_smb_stop.setStyleSheet(danger_button_style())
+        smb_svc_btn_row.addWidget(self.btn_home_smb_start)
+        smb_svc_btn_row.addWidget(self.btn_home_smb_stop)
+        self.card_smb_service["btn_row_layout"] = smb_svc_btn_row
+        self.card_smb_service["frame_v"].addLayout(smb_svc_btn_row)
+        self._equalize_buttons(self.btn_home_smb_start, self.btn_home_smb_stop)
+        cards_row.addWidget(self.card_smb_service["frame"], 1)
+
+        # SMB 挂载卡片（淡蓝）—— 客户端连接状态
+        self.card_smb_mount = self._make_status_card(
+            "🔌 SMB 挂载", COLOR_BLUE_SOLID, COLOR_BLUE_SOLID
+        )
+        smb_conn_btn_row = QHBoxLayout()
+        smb_conn_btn_row.setSpacing(4)
+        self.btn_home_smb_conn_connect = QPushButton("全部连接")
+        self.btn_home_smb_conn_connect.clicked.connect(self._on_home_smb_conn_connect_all)
+        self.btn_home_smb_conn_connect.setStyleSheet(primary_button_style())
+        self.btn_home_smb_conn_disconnect = QPushButton("全部断开")
+        self.btn_home_smb_conn_disconnect.clicked.connect(self._on_home_smb_conn_disconnect_all)
+        self.btn_home_smb_conn_disconnect.setStyleSheet(danger_button_style())
+        smb_conn_btn_row.addWidget(self.btn_home_smb_conn_connect)
+        smb_conn_btn_row.addWidget(self.btn_home_smb_conn_disconnect)
+        self.card_smb_mount["btn_row_layout"] = smb_conn_btn_row
+        self.card_smb_mount["frame_v"].addLayout(smb_conn_btn_row)
+        self._equalize_buttons(self.btn_home_smb_conn_connect, self.btn_home_smb_conn_disconnect)
+        cards_row.addWidget(self.card_smb_mount["frame"], 1)
+
         layout.addLayout(cards_row)
+        # 按配置显示/隐藏状态卡片（设置页可改）
+        self._apply_overview_card_visibility()
 
         # 一键联动按钮（大尺寸，居中）
         btn_linkage_big = QPushButton("🚀 一键联动（执行上方勾选的步骤）")
@@ -405,18 +558,29 @@ class MainWindow(QMainWindow):
         btn_linkage_big.setMinimumHeight(40)
         layout.addWidget(btn_linkage_big, 0, Qt.AlignCenter)
 
-        # 联动日志区
+        # 底部：左侧流量（1/3），右侧联动日志（2/3）
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(10)
+
+        self.home_flow_panel = FlowPanel(show_details=False)
+        bottom_row.addWidget(self.home_flow_panel, 1)
+
+        log_area = QVBoxLayout()
+        log_area.setSpacing(4)
         log_label = QLabel("📜 联动日志（含模块状态描述）：")
         log_label.setStyleSheet(
             f"font-size: 13px; font-weight: bold; padding-top: 6px; "
             f"color: {COLOR_TEXT};"
         )
-        layout.addWidget(log_label)
+        log_area.addWidget(log_label)
 
         self.linkage_log_view = QTextEdit()
         self.linkage_log_view.setReadOnly(True)
         self.linkage_log_view.setFont(QFont("Consolas", 9))
-        layout.addWidget(self.linkage_log_view, 1)
+        log_area.addWidget(self.linkage_log_view, 1)
+        bottom_row.addLayout(log_area, 2)
+
+        layout.addLayout(bottom_row, 1)
 
         # 底部说明
         footer = QLabel(
@@ -442,6 +606,17 @@ class MainWindow(QMainWindow):
         self.net_check_timer.start(30000)
         # 启动后立即检测一次
         self._on_home_auth_check()
+
+    def _equalize_buttons(self, *buttons):
+        """强制统一同一行操作按钮的尺寸
+
+        primary/danger/success 样式的 padding 与 font-size 不同会导致
+        sizeHint 不一致；setFixedSize 上下限一起锁死（以本行最大 sizeHint 为准）。
+        """
+        h = max(b.sizeHint().height() for b in buttons)
+        w = max(b.sizeHint().width() for b in buttons)
+        for b in buttons:
+            b.setFixedSize(w, h)
 
     def _make_status_card(self, title_text, accent_color, title_text_color):
         """创建单个状态卡片（QFrame + 内部布局）
@@ -553,12 +728,77 @@ class MainWindow(QMainWindow):
         else:
             self._set_card(self.card_mount, "● 已停止", COLOR_GRAY_SOLID, f"共 {mount_total} 条挂载", now_str)
 
+        # ===== SMB 服务卡片（服务端共享） =====
+        smb_st = getattr(self.smb_manager, "status", {}) or {}
+        service = smb_st.get("service", "unknown")
+        share_states = smb_st.get("share_states", {}) or {}
+        share_present = sum(1 for v in share_states.values() if v.get("present"))
+        enabled_shares = self.smb_manager.get_enabled_share_cfgs()
+        share_total = len(enabled_shares)
+        svc_ok = service == SMB_STATUS_RUNNING
+        share_detail = f"共享 {share_present}/{share_total} 已创建"
+
+        if share_total == 0:
+            self._set_card(self.card_smb_service, "● 未配置", COLOR_GRAY_SOLID,
+                           "请先在「SMB 服务」页添加共享", now_str)
+        elif svc_ok and share_present == share_total:
+            self._set_card(self.card_smb_service, "● 全部就绪", COLOR_GREEN_SOLID,
+                           f"服务运行中 · {share_detail}", now_str)
+        elif svc_ok or share_present > 0:
+            self._set_card(self.card_smb_service, "● 部分就绪", COLOR_YELLOW_SOLID,
+                           f"服务={'运行中' if svc_ok else '已停止'} · {share_detail}", now_str)
+        else:
+            self._set_card(self.card_smb_service, "● 已停止", COLOR_GRAY_SOLID,
+                           f"共 {share_total} 条启用共享", now_str)
+
+        # ===== SMB 挂载卡片（客户端连接） =====
+        conn_cfgs = [c for c in self.config_manager.get_smb_connections()
+                     if c.get("enabled", True)]
+        conn_total = len(conn_cfgs)
+        conn_status = getattr(self.smb_conn_manager, "status", {}) or {}
+        conn_connected = sum(
+            1 for c in conn_cfgs if conn_status.get(c.get("id", "")) == SMB_CONN_CONNECTED
+        )
+        conn_detail = f"连接 {conn_connected}/{conn_total} 已映射"
+
+        if conn_total == 0:
+            self._set_card(self.card_smb_mount, "● 未配置", COLOR_GRAY_SOLID,
+                           "请先在「SMB 连接」页添加连接", now_str)
+        elif conn_connected == conn_total:
+            self._set_card(self.card_smb_mount, "● 全部已连接", COLOR_GREEN_SOLID,
+                           conn_detail, now_str)
+        elif conn_connected > 0:
+            self._set_card(self.card_smb_mount, "● 部分已连接", COLOR_YELLOW_SOLID,
+                           conn_detail, now_str)
+        else:
+            self._set_card(self.card_smb_mount, "● 未连接", COLOR_GRAY_SOLID,
+                           f"共 {conn_total} 条启用连接", now_str)
+
     def _set_card(self, card, status_text, color, detail_text, updated_text):
         """更新单个状态卡片的内容"""
         card["status_lbl"].setText(status_text)
         card["status_lbl"].setStyleSheet(f"font-size: 13px; color: {color}; font-weight: bold;")
         card["detail_lbl"].setText(detail_text)
         card["updated_lbl"].setText(f"更新: {updated_text}")
+
+    def _apply_overview_card_visibility(self):
+        """按配置（overview_cards）显示/隐藏总览页状态卡片
+
+        兼容旧键："smb"（拆分前的合并卡）命中时同时显示服务与挂载两卡。
+        """
+        shown = set(self.config_manager.get_global(
+            "overview_cards", ["auth", "tunnel", "smb_service", "smb_mount"]
+        ))
+        if "smb" in shown:
+            shown.update(("smb_service", "smb_mount"))
+        for key, card in (
+            ("auth", self.card_auth),
+            ("tunnel", self.card_tunnel),
+            ("mount", self.card_mount),
+            ("smb_service", self.card_smb_service),
+            ("smb_mount", self.card_smb_mount),
+        ):
+            card["frame"].setVisible(key in shown)
 
     def _build_settings_form(self, layout):
         box = QGroupBox("全局设置")
@@ -606,6 +846,25 @@ class MainWindow(QMainWindow):
         self.input_linkage_delay.setValue(3)
         self.input_linkage_delay.setSuffix(" 秒")
         form.addRow("联动延迟:", self.input_linkage_delay)
+
+        # 主页面状态卡片显隐
+        card_row = QHBoxLayout()
+        self.chk_card_auth = QCheckBox("校园网认证")
+        self.chk_card_tunnel = QCheckBox("SSH 隧道")
+        self.chk_card_mount = QCheckBox("SSHFS 挂载")
+        self.chk_card_smb_service = QCheckBox("SMB 服务")
+        self.chk_card_smb_mount = QCheckBox("SMB 挂载")
+        for cb in (self.chk_card_auth, self.chk_card_tunnel, self.chk_card_mount,
+                   self.chk_card_smb_service, self.chk_card_smb_mount):
+            card_row.addWidget(cb)
+        card_row.addStretch()
+        form.addRow("主页面状态卡片:", card_row)
+
+        # 重复启动行为（单实例检测生效后的分流）
+        self.combo_duplicate_launch = QComboBox()
+        self.combo_duplicate_launch.addItem("唤起已运行的主窗口", "activate")
+        self.combo_duplicate_launch.addItem("弹窗提示已在运行", "notify")
+        form.addRow("重复启动时:", self.combo_duplicate_launch)
 
         # plink.exe 路径
         plink_row = QHBoxLayout()
@@ -658,6 +917,11 @@ class MainWindow(QMainWindow):
             f"作者 Author: {APP_AUTHOR}\n"
             f"{APP_COPYRIGHT}\n"
             "\n"
+            "—— v1.0.5 更新内容 ——\n"
+            "· 新增当天已用流量实时查询：每 30 秒自动刷新 + 手动刷新\n"
+            "· 新增托盘气泡流量告警：剩余 20%/10%/5% 可增删配置，每档每天一次\n"
+            "· 校园网页改为四块布局（账号配置/定时设置/流量/日志），主页日志区新增流量块\n"
+            "\n"
             "—— v1.0.4 更新内容 ——\n"
             "· 新增「SMB 服务」页：一键启动/关闭宿主机 SMB 服务（供 VMware 虚拟机挂载）\n"
             "· 启动 = 服务自启 + 防火墙规则（仅限 VMware 内网）+ 创建共享；关闭 = 删共享 + 停服务\n"
@@ -682,6 +946,20 @@ class MainWindow(QMainWindow):
         self.input_plink_path.setText(g.get("plink_path", ""))
         self.input_sshfs_path.setText(g.get("sshfs_path", ""))
         self.input_linkage_delay.setValue(g.get("linkage_delay", 3))
+
+        # 加载总览页卡片显隐与重复启动行为（兼容旧键 "smb" → 两卡）
+        shown = set(g.get("overview_cards", ["auth", "tunnel", "smb_service", "smb_mount"]))
+        if "smb" in shown:
+            shown.update(("smb_service", "smb_mount"))
+        self.chk_card_auth.setChecked("auth" in shown)
+        self.chk_card_tunnel.setChecked("tunnel" in shown)
+        self.chk_card_mount.setChecked("mount" in shown)
+        self.chk_card_smb_service.setChecked("smb_service" in shown)
+        self.chk_card_smb_mount.setChecked("smb_mount" in shown)
+        idx = self.combo_duplicate_launch.findData(
+            g.get("duplicate_launch_action", "activate")
+        )
+        self.combo_duplicate_launch.setCurrentIndex(max(idx, 0))
 
         # 加载校园网 IP 白名单
         self.list_campus_ips.clear()
@@ -979,6 +1257,26 @@ class MainWindow(QMainWindow):
         self.config_manager.set_global("auto_start_on_launch", self.chk_auto_linkage.isChecked())
         self.config_manager.set_global("linkage_delay", self.input_linkage_delay.value())
 
+        # 总览页卡片显隐（保存后立即生效）
+        cards = []
+        if self.chk_card_auth.isChecked():
+            cards.append("auth")
+        if self.chk_card_tunnel.isChecked():
+            cards.append("tunnel")
+        if self.chk_card_mount.isChecked():
+            cards.append("mount")
+        if self.chk_card_smb_service.isChecked():
+            cards.append("smb_service")
+        if self.chk_card_smb_mount.isChecked():
+            cards.append("smb_mount")
+        self.config_manager.set_global("overview_cards", cards)
+        self._apply_overview_card_visibility()
+
+        # 重复启动行为（下次启动的第二实例按此分流）
+        self.config_manager.set_global(
+            "duplicate_launch_action", self.combo_duplicate_launch.currentData()
+        )
+
         # 校园网 IP 白名单
         ips = []
         for i in range(self.list_campus_ips.count()):
@@ -1131,7 +1429,7 @@ class MainWindow(QMainWindow):
             # 重新加载设置页
             self._load_settings()
             # 重新加载三个标签页的列表
-            self.net_auth_tab._refresh_account_list()
+            self.net_auth_tab.reload_settings()
             self.ssh_tunnel_tab._refresh_tunnel_list()
             self.sshfs_mount_tab._refresh_mount_list()
             # 重新应用 plink / sshfs 路径
@@ -1227,7 +1525,7 @@ class MainWindow(QMainWindow):
         tunnels = self.config_manager.get_tunnels()
         if not tunnels:
             QMessageBox.warning(self, "提示", "请先在「SSH 隧道」标签页配置隧道")
-            self.tabs.setCurrentWidget(self.ssh_tunnel_tab)
+            self.tabs.setCurrentWidget(self._ssh_tunnel_scroll)
             return
         self._log(f"[主页] 启动所有 SSH 隧道（共 {len(tunnels)} 条）")
         self.tunnel_manager.start_all()
@@ -1249,7 +1547,7 @@ class MainWindow(QMainWindow):
         mounts = self.config_manager.get_mounts()
         if not mounts:
             QMessageBox.warning(self, "提示", "请先在「SSHFS 挂载」标签页配置挂载")
-            self.tabs.setCurrentWidget(self.sshfs_mount_tab)
+            self.tabs.setCurrentWidget(self._sshfs_mount_scroll)
             return
         self._log(f"[主页] 启动所有 SSHFS 挂载（共 {len(mounts)} 条）")
         self.mount_manager.start_all()
@@ -1265,6 +1563,52 @@ class MainWindow(QMainWindow):
             return
         self._log("[主页] 卸载所有 SSHFS 挂载")
         self.mount_manager.stop_all()
+
+    def _on_home_smb_start(self):
+        """主页按钮：启动 SMB 服务（全部启用共享 + 防火墙 + 专用账号）"""
+        self._log("[主页] 启动 SMB 服务")
+        if not self.smb_manager.apply_start():
+            self._log("[主页] 启动被拒绝（无启用共享或校验未通过），详情见「SMB 服务」页日志")
+
+    def _on_home_smb_stop(self):
+        """主页按钮：关闭 SMB 服务（删启用共享 + 停服务）"""
+        reply = QMessageBox.question(
+            self, "确认关闭",
+            "确定要关闭 SMB 服务吗？\n\n"
+            "· 删除全部启用中的共享，虚拟机将无法继续访问\n"
+            "· 防火墙规则保留（由各共享条目管理）\n\n"
+            "需要管理员权限（UAC 弹窗选择“是”）。",
+            QMessageBox.Yes | QMessageBox.No
+        )
+        if reply != QMessageBox.Yes:
+            return
+        self._log("[主页] 关闭 SMB 服务")
+        self.smb_manager.apply_stop()
+
+    def _on_home_smb_conn_connect_all(self):
+        """主页按钮：连接全部启用的 SMB 挂载"""
+        self._log("[主页] 连接全部 SMB 挂载")
+        cfgs = [c for c in self.smb_conn_manager.get_conn_cfgs() if c.get("enabled", True)]
+        if not cfgs:
+            self._log("[主页] 没有启用的 SMB 连接，详情见「SMB 连接」页")
+            return
+        for c in cfgs:
+            self.smb_conn_manager.connect_share(c["id"])
+
+    def _on_home_smb_conn_disconnect_all(self):
+        """主页按钮：断开全部启用的 SMB 挂载（每条经守门校验）"""
+        reply = QMessageBox.question(
+            self, "确认断开",
+            "确定断开全部启用的 SMB 挂载吗？\n\n"
+            "每条都经过安全守门（盘符远端路径与配置一致才断开）。",
+            QMessageBox.Yes | QMessageBox.No
+        )
+        if reply != QMessageBox.Yes:
+            return
+        self._log("[主页] 断开全部 SMB 挂载")
+        cfgs = [c for c in self.smb_conn_manager.get_conn_cfgs() if c.get("enabled", True)]
+        for c in cfgs:
+            self.smb_conn_manager.disconnect_share(c["id"])
 
     # ---------------- 窗口关闭行为 ----------------
     def closeEvent(self, event):
@@ -1306,6 +1650,15 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         try:
+            if hasattr(self, "net_check_timer"):
+                self.net_check_timer.stop()
+        except Exception:
+            pass
+        try:
+            self.flow_monitor.stop()
+        except Exception:
+            pass
+        try:
             self.scheduler.stop()
         except Exception:
             pass
@@ -1319,6 +1672,10 @@ class MainWindow(QMainWindow):
             pass
         try:
             self.smb_manager.cleanup()
+        except Exception:
+            pass
+        try:
+            self.smb_conn_manager.cleanup()
         except Exception:
             pass
 

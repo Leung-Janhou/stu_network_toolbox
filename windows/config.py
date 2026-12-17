@@ -17,12 +17,13 @@ from datetime import datetime
 # 配置文件 schema 版本（用于未来迭代兼容性判断）
 SCHEMA_VERSION = "1.0"
 APP_NAME = "汕头大学网络工具箱"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 APP_AUTHOR = "Leung Janhou (Liang Renhao 梁仁豪)"
 APP_COPYRIGHT = "Copyright (c) 2026 Leung Janhou. All rights reserved."
 
 # 支持的导出模块
-EXPORTABLE_MODULES = ("tunnels", "accounts", "mounts", "global")
+EXPORTABLE_MODULES = ("tunnels", "accounts", "mounts", "smb_rules", "smb_shares",
+                      "smb_accounts", "smb_connections", "global")
 
 
 # 默认隧道配置
@@ -85,6 +86,55 @@ DEFAULT_MOUNT = {
     "skip_if_occupied": True,
 }
 
+# 默认 SMB 防火墙规则配置（规则实体：独立增删/启用/禁用，可被多条共享引用）
+# 恰有一条条目 is_global=True：共享条目的规则字段置空时使用它
+DEFAULT_SMB_RULE = {
+    "id": "",
+    "name": "",                    # 防火墙规则名（仅字母数字-_.，全列表唯一）
+    "subnet": "",                  # 允许子网（如 192.168.82.0/24）
+    "is_global": False,            # 是否为全局配置（唯一；共享规则置空时引用）
+    "remark": "",                  # 备注（可选）
+}
+
+# 默认 SMB 专属账号配置（可建多个；共享条目的 account 字段引用其用户名，
+# 置空 = 使用全局专用账号 smb_user/smb_pass）
+DEFAULT_SMB_ACCOUNT = {
+    "id": "",
+    "username": "",                # 账号名（仅字母数字-_.，全列表唯一）
+    "password": "",                # 密码（≥8 位，含字母和数字）
+    "remark": "",                  # 备注（可选）
+}
+
+# 默认 SMB 共享配置（服务端：把本地目录共享出去，供虚拟机/其他机器挂载）
+# fw_rule 引用 smb_rules 中的规则名；置空 = 使用被标记全局的规则条目
+# account 引用 smb_accounts 的用户名；置空 = 使用全局专用账号
+DEFAULT_SMB_SHARE = {
+    "id": "",
+    "name": "",                    # 共享名（\\localhost\<name>，仅字母数字-_.）
+    "enabled": True,
+    "path": "",                    # 要共享的本地目录（如 F:\data）
+    "remark": "",                  # 共享备注（可选）
+    "fw_rule": "",                 # 防火墙规则名（引用 smb_rules 条目；置空 = 全局规则）
+    "account": "",                 # 专属账号用户名（引用 smb_accounts；置空 = 全局账号）
+}
+
+# 默认 SMB 连接配置（客户端：net use 映射网络驱动器，连接别人的共享）
+DEFAULT_SMB_CONNECTION = {
+    "id": "",
+    "name": "新连接",
+    "enabled": True,
+    "server_path": "",             # 远端共享路径（\\主机\共享名）
+    "drive_letter": "Z",           # 映射盘符（不带冒号）
+    "username": "",                # 远端账号（留空用当前 Windows 会话凭据）
+    "password": "",                # 明文（传给 net use，不落盘到命令行历史以外的位置）
+    "auto_reconnect": True,        # 断线自动重连
+    "reconnect_interval": 5,       # 重连检测间隔（秒）
+    "max_reconnect": 0,            # 0=无限
+}
+
+# 流量告警默认规则（剩余百分比阈值，1–99）
+FLOW_ALERT_RULES_DEFAULT = [20, 10, 5]
+
 # 全局配置（重要：含联动 IP 列表）
 DEFAULT_GLOBAL = {
     "plink_path": "",                              # 留空用内置 plink.exe
@@ -106,13 +156,28 @@ DEFAULT_GLOBAL = {
     "schedule_retry_interval": 5,
     "schedule_login_on_launch": True,
     "schedule_auto_reconnect": True,
+    # 当天流量告警（v1.0.5）：剩余百分比阈值，1–99，默认 20/10/5；
+    # 同一「日期 + 在线账号 + 档位」每天只提醒一次，状态持久化在 flow_alert_state
+    "flow_alert_enabled": True,
+    "flow_alert_rules": list(FLOW_ALERT_RULES_DEFAULT),
+    "flow_alert_state": {},
+    # 当天流量自动查询间隔（秒，10–3600，默认 30）
+    "flow_refresh_interval": 30,
+    # 每日时段提示去重状态（23:30 免费流量时段开始 / 06:30 结束请重新登录）
+    "flow_time_reminder_state": {},
     # SMB 服务管理（供 VMware 虚拟机通过网络挂载宿主机分区；不用时可一键关闭）
-    "smb_share_name": "ProjectWoking",              # 共享名（虚拟机内经 \\192.168.82.1/<共享名> 访问）
-    "smb_share_path": "F:\\",                       # 要共享的本地目录
-    "smb_fw_subnet": "192.168.82.0/24",             # 防火墙放行的子网（VMnet8 NAT 网段）
-    "smb_fw_rule": "SMB-Toolbox-VMnet8",            # 防火墙规则名
+    "smb_share_name": "ProjectWoking",              # 【迁移来源】v1.0.4 单共享名（现由 smb_shares 列表管理）
+    "smb_share_path": "F:\\",                       # 【迁移来源】要共享的本地目录
+    "smb_fw_subnet": "192.168.82.0/24",             # 【迁移来源】防火墙放行子网（现由 smb_rules 列表管理）
+    "smb_fw_rule": "SMB-Toolbox-VMnet8",            # 【迁移来源】防火墙规则名（现由 smb_rules 列表管理）
     "smb_user": "smbshare",                         # SMB 专用本地账号（微软账号/PIN 对 SMB 不可靠，用专用账号解耦）
     "smb_pass": "",                                 # 专用账号密码（启动共享时自动创建/更新该账号）
+    # 总览页显示的状态卡片（可选值: "auth" 校园网认证 / "tunnel" SSH 隧道 /
+    # "mount" SSHFS 挂载 / "smb_service" SMB 服务 / "smb_mount" SMB 挂载），在设置页勾选
+    # 兼容旧键 "smb"（拆分前的合并卡）：命中时同时显示服务与挂载两卡
+    "overview_cards": ["auth", "tunnel", "smb_service", "smb_mount"],
+    # 重复启动时的行为（"activate" 唤起已运行的主窗口 / "notify" 弹窗提示已在运行）
+    "duplicate_launch_action": "activate",
 }
 
 
@@ -121,6 +186,10 @@ def get_default_config():
         "tunnels": [],
         "accounts": [],
         "mounts": [],
+        "smb_rules": [],
+        "smb_shares": [],
+        "smb_accounts": [],
+        "smb_connections": [],
         "global": deepcopy(DEFAULT_GLOBAL),
     }
 
@@ -136,6 +205,18 @@ def _new_account_id():
 
 def _new_mount_id():
     return f"mount_{uuid.uuid4().hex[:8]}"
+
+
+def _new_smb_share_id():
+    return f"smbs_{uuid.uuid4().hex[:8]}"
+
+
+def _new_smb_rule_id():
+    return f"smbr_{uuid.uuid4().hex[:8]}"
+
+
+def _new_smb_connection_id():
+    return f"smbc_{uuid.uuid4().hex[:8]}"
 
 
 # ---------------- 工厂函数 ----------------
@@ -158,6 +239,38 @@ def create_mount_template():
     m = deepcopy(DEFAULT_MOUNT)
     m["id"] = _new_mount_id()
     return m
+
+
+def create_smb_share_template():
+    """创建一个带新 ID 的 SMB 共享配置模板"""
+    s = deepcopy(DEFAULT_SMB_SHARE)
+    s["id"] = _new_smb_share_id()
+    return s
+
+
+def create_smb_rule_template():
+    """创建一个带新 ID 的 SMB 防火墙规则配置模板"""
+    r = deepcopy(DEFAULT_SMB_RULE)
+    r["id"] = _new_smb_rule_id()
+    return r
+
+
+def _new_smb_account_id():
+    return f"smba_{uuid.uuid4().hex[:8]}"
+
+
+def create_smb_account_template():
+    """创建一个带新 ID 的 SMB 专属账号配置模板"""
+    a = deepcopy(DEFAULT_SMB_ACCOUNT)
+    a["id"] = _new_smb_account_id()
+    return a
+
+
+def create_smb_connection_template():
+    """创建一个带新 ID 的 SMB 连接配置模板"""
+    c = deepcopy(DEFAULT_SMB_CONNECTION)
+    c["id"] = _new_smb_connection_id()
+    return c
 
 
 # ---------------- 密码 base64 编解码 ----------------
@@ -222,13 +335,101 @@ class ConfigManager:
                     self.config["accounts"] = loaded["accounts"]
                 if "mounts" in loaded:
                     self.config["mounts"] = loaded["mounts"]
+                if "smb_shares" in loaded:
+                    self.config["smb_shares"] = loaded["smb_shares"]
+                if "smb_rules" in loaded:
+                    self.config["smb_rules"] = loaded["smb_rules"]
+                if "smb_accounts" in loaded:
+                    self.config["smb_accounts"] = loaded["smb_accounts"]
+                if "smb_connections" in loaded:
+                    self.config["smb_connections"] = loaded["smb_connections"]
                 if "global" in loaded:
+                    legacy_g = dict(loaded["global"])
                     self.config["global"].update(loaded["global"])
+                else:
+                    legacy_g = {}
+                self._migrate_legacy_smb_share(legacy_g)
             except Exception as e:
                 print(f"加载配置失败: {e}，使用默认配置")
                 self.config = get_default_config()
+                self._migrate_legacy_smb_share()
         else:
+            self._migrate_legacy_smb_share()
             self.save()
+
+    def _migrate_legacy_smb_share(self, legacy_g=None):
+        """v1.0.4 单共享全局键 → smb_rules + smb_shares 列表条目的迁移
+
+        三个来源形态都兼容：
+        ① 最老：只有 global 6 键（smb_share_name/smb_share_path/smb_fw_subnet/
+           smb_fw_rule）→ 生成一条 is_global 规则条目 + 一条共享条目
+        ② 中间态（本版早期）：已有 smb_shares（条目带 fw_subnet/fw_rule 字段）
+           但没有 smb_rules → 把每条共享的 fw_subnet/fw_rule 提升为规则条目，
+           fw_subnet 字段废弃；fw_rule 保留为对规则名的引用
+        ③ 新形态：smb_rules 已存在 → 不动
+        legacy_g: load 时传入的原始 global（可能含旧键）；None 表示用当前 global。
+        """
+        g = legacy_g if legacy_g is not None else self.config.get("global", {})
+
+        # ① 全局 6 键 → is_global 规则条目 + 共享条目（仅当两个列表都为空）
+        legacy_name = (g.get("smb_fw_rule", "") or "").strip()
+        legacy_subnet = (g.get("smb_fw_subnet", "") or "").strip()
+        legacy_share_name = (g.get("smb_share_name", "") or "").strip()
+        legacy_share_path = (g.get("smb_share_path", "") or "").strip()
+        if not self.config.get("smb_rules") and legacy_name and legacy_subnet:
+            self.config["smb_rules"] = [{
+                "id": _new_smb_rule_id(),
+                "name": legacy_name,
+                "subnet": legacy_subnet,
+                "is_global": True,
+                "remark": "迁移自 v1.0.4 全局防火墙配置",
+            }]
+            if not self.config.get("smb_shares") \
+                    and legacy_share_name and legacy_share_path:
+                self.config["smb_shares"] = [{
+                    "id": _new_smb_share_id(),
+                    "name": legacy_share_name,
+                    "enabled": True,
+                    "path": legacy_share_path,
+                    "remark": "迁移自 v1.0.4 单共享配置",
+                    "fw_rule": legacy_name,  # 显式引用刚生成的规则条目
+                }]
+
+        # ② 中间态：共享条目带 fw_subnet 字段 → 提升为规则条目（幂等）
+        shares = self.config.get("smb_shares", [])
+        rules_by_name = {
+            r.get("name", "").strip().lower(): r
+            for r in self.config.get("smb_rules", [])
+        }
+        for s in shares:
+            legacy_sub = (s.get("fw_subnet", "") or "").strip()
+            legacy_rule = (s.get("fw_rule", "") or "").strip()
+            if legacy_sub and legacy_rule and legacy_rule.lower() not in rules_by_name:
+                entry = {
+                    "id": _new_smb_rule_id(),
+                    "name": legacy_rule,
+                    "subnet": legacy_sub,
+                    "is_global": False,
+                    "remark": f"迁移自共享 {s.get('name', '')}",
+                }
+                self.config.setdefault("smb_rules", []).append(entry)
+                rules_by_name[legacy_rule.lower()] = entry
+            # 子网字段废弃（规则实体承载子网），从共享条目移除
+            s.pop("fw_subnet", None)
+
+        # ④ 账号显式化：全局专用账号 → 专属账号列表条目（仅当账号列表为空）
+        #    并显式写入未指定账号的共享（避免语义漂移：新模型置空 = Everyone 授权）
+        legacy_user = (g.get("smb_user", "") or "").strip()
+        if not self.config.get("smb_accounts") and legacy_user:
+            self.config["smb_accounts"] = [{
+                "id": _new_smb_account_id(),
+                "username": legacy_user,
+                "password": g.get("smb_pass", "") or "",
+                "remark": "迁移自 v1.0.4 全局专用账号",
+            }]
+            for s in self.config.get("smb_shares", []):
+                if not (s.get("account", "") or "").strip():
+                    s["account"] = legacy_user
 
     def save(self):
         """保存配置文件"""
@@ -368,6 +569,154 @@ class ConfigManager:
             return True
         return False
 
+    # ---------- SMB 防火墙规则（服务端） ----------
+    def get_smb_rules(self):
+        return self.config.get("smb_rules", [])
+
+    def get_smb_rule(self, rule_id):
+        for r in self.config.get("smb_rules", []):
+            if r.get("id") == rule_id:
+                return r
+        return None
+
+    def add_smb_rule(self, rule):
+        if not rule.get("id"):
+            rule["id"] = _new_smb_rule_id()
+        for k, v in DEFAULT_SMB_RULE.items():
+            rule.setdefault(k, v)
+        self.config["smb_rules"].append(rule)
+        self.save()
+        return rule["id"]
+
+    def update_smb_rule(self, rule_id, updates):
+        for r in self.config["smb_rules"]:
+            if r["id"] == rule_id:
+                r.update(updates)
+                self.save()
+                return True
+        return False
+
+    def delete_smb_rule(self, rule_id):
+        before = len(self.config["smb_rules"])
+        self.config["smb_rules"] = [
+            r for r in self.config["smb_rules"] if r["id"] != rule_id
+        ]
+        if len(self.config["smb_rules"]) < before:
+            self.save()
+            return True
+        return False
+
+    # ---------- SMB 专属账号（服务端，可建多个） ----------
+    def get_smb_accounts(self):
+        return self.config.get("smb_accounts", [])
+
+    def get_smb_account(self, account_id):
+        for a in self.config.get("smb_accounts", []):
+            if a.get("id") == account_id:
+                return a
+        return None
+
+    def add_smb_account(self, account):
+        if not account.get("id"):
+            account["id"] = _new_smb_account_id()
+        for k, v in DEFAULT_SMB_ACCOUNT.items():
+            account.setdefault(k, v)
+        self.config["smb_accounts"].append(account)
+        self.save()
+        return account["id"]
+
+    def update_smb_account(self, account_id, updates):
+        for a in self.config["smb_accounts"]:
+            if a["id"] == account_id:
+                a.update(updates)
+                self.save()
+                return True
+        return False
+
+    def delete_smb_account(self, account_id):
+        before = len(self.config["smb_accounts"])
+        self.config["smb_accounts"] = [
+            a for a in self.config["smb_accounts"] if a["id"] != account_id
+        ]
+        if len(self.config["smb_accounts"]) < before:
+            self.save()
+            return True
+        return False
+
+    # ---------- SMB 共享（服务端） ----------
+    def get_smb_shares(self):
+        return self.config.get("smb_shares", [])
+
+    def get_smb_share(self, share_id):
+        for s in self.config.get("smb_shares", []):
+            if s.get("id") == share_id:
+                return s
+        return None
+
+    def add_smb_share(self, share):
+        if not share.get("id"):
+            share["id"] = _new_smb_share_id()
+        for k, v in DEFAULT_SMB_SHARE.items():
+            share.setdefault(k, v)
+        self.config["smb_shares"].append(share)
+        self.save()
+        return share["id"]
+
+    def update_smb_share(self, share_id, updates):
+        for s in self.config["smb_shares"]:
+            if s["id"] == share_id:
+                s.update(updates)
+                self.save()
+                return True
+        return False
+
+    def delete_smb_share(self, share_id):
+        before = len(self.config["smb_shares"])
+        self.config["smb_shares"] = [
+            s for s in self.config["smb_shares"] if s["id"] != share_id
+        ]
+        if len(self.config["smb_shares"]) < before:
+            self.save()
+            return True
+        return False
+
+    # ---------- SMB 连接（客户端） ----------
+    def get_smb_connections(self):
+        return self.config.get("smb_connections", [])
+
+    def get_smb_connection(self, conn_id):
+        for c in self.config.get("smb_connections", []):
+            if c.get("id") == conn_id:
+                return c
+        return None
+
+    def add_smb_connection(self, conn):
+        if not conn.get("id"):
+            conn["id"] = _new_smb_connection_id()
+        for k, v in DEFAULT_SMB_CONNECTION.items():
+            conn.setdefault(k, v)
+        self.config["smb_connections"].append(conn)
+        self.save()
+        return conn["id"]
+
+    def update_smb_connection(self, conn_id, updates):
+        for c in self.config["smb_connections"]:
+            if c["id"] == conn_id:
+                c.update(updates)
+                self.save()
+                return True
+        return False
+
+    def delete_smb_connection(self, conn_id):
+        before = len(self.config["smb_connections"])
+        self.config["smb_connections"] = [
+            c for c in self.config["smb_connections"] if c["id"] != conn_id
+        ]
+        if len(self.config["smb_connections"]) < before:
+            self.save()
+            return True
+        return False
+
     # ---------- 全局设置 ----------
     def get_global(self, key=None, default=None):
         g = self.config.get("global", {})
@@ -440,7 +789,8 @@ class ConfigManager:
         返回 (success: bool, stats: dict, errors: list)
         """
         errors = []
-        stats = {"tunnels": 0, "accounts": 0, "mounts": 0, "global": 0}
+        stats = {"tunnels": 0, "accounts": 0, "mounts": 0,
+                 "smb_shares": 0, "smb_connections": 0, "global": 0}
 
         # 兼容两种格式：规范化格式 {schema_version, data} 或简化格式 {tunnels: [...]}
         if isinstance(payload, dict) and "data" in payload and "schema_version" in payload:
@@ -503,7 +853,7 @@ class ConfigManager:
             with open(file_path, "r", encoding="utf-8") as f:
                 payload = json.load(f)
         except json.JSONDecodeError as e:
-            return False, {"tunnels": 0, "accounts": 0, "mounts": 0, "global": 0}, [f"JSON 格式错误: {e}"]
+            return False, {"tunnels": 0, "accounts": 0, "mounts": 0, "smb_rules": 0, "smb_shares": 0, "smb_accounts": 0, "smb_connections": 0, "global": 0}, [f"JSON 格式错误: {e}"]
         except Exception as e:
-            return False, {"tunnels": 0, "accounts": 0, "mounts": 0, "global": 0}, [f"读取文件失败: {e}"]
+            return False, {"tunnels": 0, "accounts": 0, "mounts": 0, "smb_rules": 0, "smb_shares": 0, "smb_accounts": 0, "smb_connections": 0, "global": 0}, [f"读取文件失败: {e}"]
         return self.import_from_dict(payload, mode=mode)
