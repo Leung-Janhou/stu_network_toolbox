@@ -3,6 +3,11 @@
 # Copyright (c) 2026 Leung Janhou. All rights reserved. 保留所有权利，未经授权不得复制、传播或商用。
 """汕头大学网络工具箱 - 半透明马卡龙配色主题 (v1.0.2)
 
+v1.0.5 改动：
+- 移除 QSpinBox 的全部 QSS 规则：一旦对 QSpinBox 应用背景/边框样式，Qt 会改用
+  QStyleSheetStyle 自绘，Fusion 的上下 ▲▼ 箭头会退化成两条横线，故交回原生绘制
+- 新增 compact_button_style()：清零 padding 的紧凑按钮，配合 ＋/－ 增删按钮使用
+
 设计理念：
 - 纯白底色 + 校徽水印背景（高透明度，不影响使用）
 - 柔和淡雅的马卡龙粉彩色系作为强调色
@@ -32,7 +37,7 @@ v1.0.2 改动：
 
 # 主题色（v1.0.2：底色纯白，配合校徽水印背景）
 COLOR_BG = "#FFFFFF"                       # 主背景：纯白（让水印更清晰）
-COLOR_BG_PANEL = "rgba(255, 255, 255, 0.92)"  # 面板背景：半透明白
+COLOR_BG_PANEL = "transparent"             # 面板背景：全透明，透出最底层水印
 COLOR_TEXT = "#2D2D2D"                     # 主文字：深灰（高对比度）
 COLOR_TEXT_LIGHT = "#5C5C5C"               # 次文字：中灰
 COLOR_BORDER = "rgba(200, 200, 200, 0.5)"  # 边框：半透明浅灰
@@ -147,7 +152,7 @@ QTabWidget::pane {{
 }}
 
 QTabBar::tab {{
-    background-color: rgba(255, 255, 255, 0.7);
+    background-color: transparent;
     color: {COLOR_TEXT_LIGHT};
     padding: 8px 18px;
     margin: 2px 2px 0 2px;
@@ -172,7 +177,7 @@ QTabBar::tab:hover:!selected {{
 
 /* ===== 按钮 ===== */
 QPushButton {{
-    background-color: rgba(255, 255, 255, 0.85);
+    background-color: transparent;
     color: {COLOR_TEXT};
     border: 1px solid {COLOR_BORDER};
     border-radius: 6px;
@@ -197,7 +202,7 @@ QPushButton:disabled {{
 
 /* ===== 输入框（QLineEdit / QComboBox）===== */
 QLineEdit, QComboBox {{
-    background-color: rgba(255, 255, 255, 0.85);
+    background-color: transparent;
     border: 1px solid {COLOR_BORDER};
     border-radius: 4px;
     padding: 4px 6px;
@@ -207,35 +212,27 @@ QLineEdit, QComboBox {{
 
 QLineEdit:focus, QComboBox:focus {{
     border: 1px solid rgba(137, 196, 244, 0.9);
-    background-color: rgba(255, 255, 255, 0.95);
+    background-color: transparent;
 }}
 
-/* ===== QSpinBox（v1.0.2：不再自定义 subcontrol，让 Qt 用 native 渲染）=====
-   之前为 QSpinBox 单独写 subcontrol-position / up-button / down-button 的 QSS，
-   会导致 Qt 停用 native 渲染，按钮内空白无 ▲▼ 箭头。
-   现在只设置背景/边框/最小高度，subcontrol 由 native style 自动绘制 ▲▼ 箭头。
-   高度通过 min-height 保证可读性，宽度由内容自适应。
-*/
-QSpinBox {{
-    background-color: rgba(255, 255, 255, 0.95);
-    border: 1px solid {COLOR_BORDER};
-    border-radius: 4px;
-    padding: 3px 6px;
-    color: {COLOR_TEXT};
-    selection-background-color: rgba(137, 196, 244, 0.6);
-    min-height: 22px;
-    /* 让 SpinBox 可随窗口/布局缩放，最小宽度限制 */
-    min-width: 80px;
-}}
-
-QSpinBox:focus {{
-    border: 1px solid rgba(137, 196, 244, 0.9);
+/* 下拉弹出列表保持不透明，避免与底层页面文字混在一起 */
+QComboBox QAbstractItemView {{
     background-color: #FFFFFF;
+    border: 1px solid {COLOR_BORDER};
+    selection-background-color: rgba(137, 196, 244, 0.6);
+    selection-color: {COLOR_TEXT};
+    outline: 0;
 }}
+
+/* ===== QSpinBox（v1.0.5：完全交给 Fusion 原生绘制）=====
+   实测：只要对 QSpinBox 设置背景/边框等任意 QSS，Qt 就会切换为
+   QStyleSheetStyle 自绘，上下按钮里的 ▲▼ 箭头只剩两条横线（形如 "⊣"）。
+   因此这里不再写任何 QSpinBox 样式规则，让 native Fusion 正常绘制箭头。
+*/
 
 /* ===== 列表 ===== */
 QListWidget {{
-    background-color: rgba(255, 255, 255, 0.7);
+    background-color: transparent;
     border: 1px solid {COLOR_BORDER};
     border-radius: 6px;
     padding: 2px;
@@ -259,7 +256,7 @@ QListWidget::item:hover {{
 
 /* ===== 文本编辑框（日志） ===== */
 QTextEdit {{
-    background-color: rgba(255, 255, 255, 0.85);
+    background-color: transparent;
     border: 1px solid {COLOR_BORDER};
     border-radius: 6px;
     padding: 4px;
@@ -269,7 +266,7 @@ QTextEdit {{
 
 /* ===== QGroupBox ===== */
 QGroupBox {{
-    background-color: rgba(255, 255, 255, 0.6);
+    background-color: transparent;
     border: 1px solid {COLOR_BORDER};
     border-radius: 8px;
     margin-top: 10px;
@@ -296,7 +293,7 @@ QCheckBox::indicator {{
     height: 16px;
     border: 1px solid {COLOR_BORDER};
     border-radius: 3px;
-    background-color: rgba(255, 255, 255, 0.85);
+    background-color: transparent;
 }}
 
 QCheckBox::indicator:checked {{
@@ -307,7 +304,7 @@ QCheckBox::indicator:checked {{
 
 /* ===== QScrollBar（v1.0.2：提高 handle 对比度，避免几乎不可见）===== */
 QScrollBar:vertical {{
-    background: rgba(255, 255, 255, 0.6);
+    background: transparent;
     width: 12px;
     border: none;
     border-radius: 6px;
@@ -331,7 +328,7 @@ QScrollBar::handle:vertical:pressed {{
 
 /* 显式保留上下页翻按钮（避免被隐藏，显示 ▲▼ 箭头） */
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-    background: rgba(245, 245, 245, 0.9);
+    background: transparent;
     height: 14px;
     border: none;
     subcontrol-origin: margin;
@@ -347,7 +344,7 @@ QScrollBar::add-line:vertical:hover, QScrollBar::sub-line:vertical:hover {{
 }}
 
 QScrollBar:horizontal {{
-    background: rgba(255, 255, 255, 0.6);
+    background: transparent;
     height: 12px;
     border: none;
     border-radius: 6px;
@@ -370,7 +367,7 @@ QScrollBar::handle:horizontal:pressed {{
 }}
 
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
-    background: rgba(245, 245, 245, 0.9);
+    background: transparent;
     width: 14px;
     border: none;
     subcontrol-origin: margin;
@@ -463,13 +460,27 @@ def warning_button_style():
     )
 
 
+def compact_button_style():
+    """紧凑正方形按钮样式（用于 +/- 增删按钮）
+
+    全局 QPushButton 的左右 padding 各 14px，若再用 setMaximumWidth(30)
+    会把内容区挤到 0 宽导致文字完全不可见；这里清零 padding 并配合
+    setFixedSize 使用。
+    """
+    return (
+        "padding: 0px; font-size: 16px; font-weight: bold; "
+        "min-width: 26px; max-width: 26px; "
+        "min-height: 26px; max-height: 26px;"
+    )
+
+
 def status_card_style(accent_color):
-    """状态卡片样式（带半透明边框，白色底，v1.0.1）"""
+    """状态卡片样式（带彩色边框，透明底，透出最底层水印）"""
     return (
         f"QFrame {{ "
         f"  border: 2px solid {accent_color}; "
         f"  border-radius: 10px; "
-        f"  background-color: rgba(255, 255, 255, 0.92); "
+        f"  background-color: transparent; "
         f"  padding: 10px; "
         f"}}"
     )

@@ -90,13 +90,15 @@ def main():
     # QMessageBox 在某些 Qt 版本下仍会读取 QPalette 而非 QSS）
     palette = QPalette()
     palette.setColor(QPalette.Window, QColor(COLOR_BG))
-    palette.setColor(QPalette.Base, QColor("#FFFFFF"))
+    # Base 透明：让原生绘制的 QSpinBox/QTimeEdit 等也能透出最底层水印
+    # （不能给 QSpinBox 写 QSS，否则 Fusion 的上下箭头会消失）
+    palette.setColor(QPalette.Base, QColor(0, 0, 0, 0))
     palette.setColor(QPalette.Text, QColor(COLOR_TEXT))
     palette.setColor(QPalette.WindowText, QColor(COLOR_TEXT))
     palette.setColor(QPalette.ButtonText, QColor(COLOR_TEXT))
     palette.setColor(QPalette.ToolTipText, QColor(COLOR_TEXT))
-    palette.setColor(QPalette.Active, QPalette.Base, QColor("#FFFFFF"))
-    palette.setColor(QPalette.Inactive, QPalette.Base, QColor("#FFFFFF"))
+    palette.setColor(QPalette.Active, QPalette.Base, QColor(0, 0, 0, 0))
+    palette.setColor(QPalette.Inactive, QPalette.Base, QColor(0, 0, 0, 0))
     app.setPalette(palette)
 
     # 应用半透明马卡龙配色主题

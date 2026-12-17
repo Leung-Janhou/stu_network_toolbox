@@ -4,27 +4,40 @@
 """校园网认证标签页 UI
 
 基于参考 stu_net_authenticator/main_window.py，改为 QWidget（非 QMainWindow）。
+Linux 版：四块布局（账号配置｜定时设置｜当天流量｜运行日志）与 Windows v1.0.5 一致；
+日志字体使用系统等宽字体（QFontDatabase），与 Windows 的 Consolas 区分。
 """
 from datetime import datetime
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QTime
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QListWidget, QListWidgetItem, QLabel, QLineEdit, QSpinBox,
-    QCheckBox, QPushButton, QTextEdit,
-    QTabWidget, QMessageBox, QComboBox,
+    QTimeEdit, QCheckBox, QPushButton, QTextEdit,
+    QGroupBox, QMessageBox, QComboBox, QScrollArea, QFrame,
 )
 
-from config import create_account_template, decode_password
+from config import (
+    create_account_template, decode_password, FLOW_ALERT_RULES_DEFAULT,
+)
 from net_auth.auth_worker import (
     STATUS_IDLE, STATUS_AUTHENTICATING, STATUS_SUCCESS, STATUS_FAILED,
     STATUS_ALREADY_ONLINE, STATUS_FROZEN,
 )
 from net_auth.net_monitor import check_network
+from tabs.flow_widget import FlowPanel
 from theme import (
     primary_button_style, success_button_style, danger_button_style,
+    compact_button_style, COLOR_TEXT_LIGHT,
 )
+
+
+def _mono_font(point_size=9):
+    """等宽字体（日志用），跟随系统等宽字体设置（Linux 无 Consolas）。"""
+    font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+    font.setPointSize(point_size)
+    return font
 
 
 STATUS_TEXT = {
@@ -35,13 +48,6 @@ STATUS_TEXT = {
     STATUS_ALREADY_ONLINE: "已认证",           # v1.0.2：用户已在线视为已认证
     STATUS_FROZEN: "已被冻结，请稍后再试",     # v1.0.2：用户被冻结
 }
-
-
-def _mono_font(point_size=9):
-    """等宽字体（日志用），跟随系统等宽字体设置"""
-    font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
-    font.setPointSize(point_size)
-    return font
 
 
 class NetAuthTab(QWidget):
@@ -56,6 +62,8 @@ class NetAuthTab(QWidget):
     status_changed = Signal(str, str)
     log_message = Signal(str, str)
     auth_result = Signal(bool, str)
+    flow_refresh_requested = Signal()
+    flow_interval_changed = Signal(int)  # 保存定时设置后通知监控线程更新查询间隔
 
     def __init__(self, config_manager, scheduler, parent=None):
         super().__init__(parent)
@@ -77,8 +85,24 @@ class NetAuthTab(QWidget):
 
     # ---------------- UI 构建 ----------------
     def _build_ui(self):
-        main_layout = QVBoxLayout(self)
+        # 小屏幕防护：内容放在透明滚动区里，视口小于内容最小尺寸时可滚动，不再挤压重叠
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; } "
+            "QScrollArea > QWidget > QWidget { background: transparent; } "
+            "QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; }"
+        )
+        content = QWidget()
+        main_layout = QVBoxLayout(content)
         main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(6)
 
         # 顶部：账号选择
         top_row = QHBoxLayout()
@@ -95,64 +119,35 @@ class NetAuthTab(QWidget):
         top_row.addWidget(self.btn_del)
         main_layout.addLayout(top_row)
 
-        # 主体：QTabWidget
-        self.tabs = QTabWidget()
-        main_layout.addWidget(self.tabs, 1)
+        # 上行：账号配置 | 定时设置（各占一半、等高）
+        top_blocks = QHBoxLayout()
+        top_blocks.setSpacing(8)
+        top_blocks.addWidget(self._build_config_block(), 1)
+        top_blocks.addWidget(self._build_schedule_block(), 1)
+        main_layout.addLayout(top_blocks)
 
-        # Tab1: 账号配置
-        config_tab = QWidget()
-        config_layout = QVBoxLayout(config_tab)
-        self._build_config_form(config_layout)
-        self.tabs.addTab(config_tab, "账号配置")
+        # 下行：流量（1/3）| 运行日志（2/3），占满剩余高度
+        bottom_blocks = QHBoxLayout()
+        bottom_blocks.setSpacing(8)
+        self.flow_panel = FlowPanel(show_details=True)
+        self.flow_panel.refresh_requested.connect(self.flow_refresh_requested.emit)
+        bottom_blocks.addWidget(self.flow_panel, 1)
+        bottom_blocks.addWidget(self._build_log_block(), 2)
+        main_layout.addLayout(bottom_blocks, 1)
 
-        # Tab2: 定时设置
-        schedule_tab = QWidget()
-        schedule_layout = QVBoxLayout(schedule_tab)
-        self._build_schedule_form(schedule_layout)
-        self.tabs.addTab(schedule_tab, "定时设置")
+        scroll.setWidget(content)
+        outer_layout.addWidget(scroll)
 
-        # Tab3: 日志
-        log_tab = QWidget()
-        log_layout = QVBoxLayout(log_tab)
+    def _build_config_block(self):
+        box = QGroupBox("账号配置")
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(10, 14, 10, 8)
+        box_layout.setSpacing(4)
 
-        log_btn_row = QHBoxLayout()
-        self.btn_login = QPushButton("立即登录")
-        self.btn_login.clicked.connect(self._on_login)
-        self.btn_login.setStyleSheet(primary_button_style())
-        self.btn_logout = QPushButton("立即登出")
-        self.btn_logout.clicked.connect(self._on_logout)
-        self.btn_logout.setStyleSheet(danger_button_style())
-        # v1.0.2：新增网络检测按钮
-        self.btn_check_net = QPushButton("🌐 网络检测")
-        self.btn_check_net.clicked.connect(self._on_check_network)
-        log_btn_row.addWidget(self.btn_login)
-        log_btn_row.addWidget(self.btn_logout)
-        log_btn_row.addWidget(self.btn_check_net)
-        log_btn_row.addStretch()
-        # 外网联通状态标签（与按钮同行显示）
-        self.lbl_net_status = QLabel("外网: 检测中...")
-        self.lbl_net_status.setStyleSheet("font-size: 12px; color: #999999;")
-        log_btn_row.addWidget(self.lbl_net_status)
-        self.btn_clear_log = QPushButton("清空日志")
-        self.btn_clear_log.clicked.connect(self._on_clear_log)
-        log_btn_row.addWidget(self.btn_clear_log)
-        log_layout.addLayout(log_btn_row)
-
-        self.log_view = QTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setFont(_mono_font())
-        log_layout.addWidget(self.log_view)
-
-        self.status_label = QLabel("状态: 空闲")
-        log_layout.addWidget(self.status_label)
-
-        self.tabs.addTab(log_tab, "运行日志")
-
-    def _build_config_form(self, layout):
-        from PySide6.QtWidgets import QGroupBox
-        form_box = QGroupBox("账号配置")
-        form = QFormLayout(form_box)
+        form = QFormLayout()
         form.setLabelAlignment(Qt.AlignRight)
+        form.setVerticalSpacing(6)
+        form.setHorizontalSpacing(10)
 
         self.input_name = QLineEdit()
         form.addRow("名称:", self.input_name)
@@ -186,12 +181,15 @@ class NetAuthTab(QWidget):
         form.addRow("", self.chk_auto_relogin)
 
         rl_row = QHBoxLayout()
+        rl_row.setSpacing(6)
         self.input_relogin_interval = QSpinBox()
         self.input_relogin_interval.setRange(1, 3600)
         self.input_relogin_interval.setValue(60)
         self.input_relogin_interval.setSuffix(" 秒")
         rl_row.addWidget(self.input_relogin_interval)
 
+        # 与前一个输入框保持间距，避免「最大重登录」标签紧贴上一个控件
+        rl_row.addSpacing(16)
         self.input_max_relogin = QSpinBox()
         self.input_max_relogin.setRange(0, 9999)
         self.input_max_relogin.setValue(0)
@@ -201,51 +199,69 @@ class NetAuthTab(QWidget):
         rl_row.addWidget(self.input_max_relogin)
         form.addRow("重登录间隔:", rl_row)
 
-        layout.addWidget(form_box)
+        box_layout.addLayout(form)
 
         btn_row = QHBoxLayout()
+        btn_row.addStretch()
         self.btn_save = QPushButton("保存配置")
         self.btn_save.clicked.connect(self._on_save_config)
         self.btn_save.setStyleSheet(success_button_style())
-        btn_row.addStretch()
         btn_row.addWidget(self.btn_save)
-        layout.addLayout(btn_row)
+        box_layout.addLayout(btn_row)
+        return box
 
-        layout.addStretch()
+    def _build_schedule_block(self):
+        box = QGroupBox("定时设置")
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(10, 14, 10, 8)
+        box_layout.setSpacing(4)
 
-    def _build_schedule_form(self, layout):
-        from PySide6.QtWidgets import QGroupBox
-        box = QGroupBox("定时登录设置")
-        form = QFormLayout(box)
+        form = QFormLayout()
         form.setLabelAlignment(Qt.AlignRight)
+        form.setVerticalSpacing(6)
+        form.setHorizontalSpacing(10)
 
         self.chk_schedule_enabled = QCheckBox("启用每日定时登录")
         self.chk_schedule_enabled.setChecked(True)
         form.addRow("", self.chk_schedule_enabled)
 
-        # 多个时间点
+        # 多个时间点：左侧已设置列表；右侧为「输入框在上、加减按钮横排在下」两行
         times_row = QHBoxLayout()
+        times_row.setSpacing(4)
         self.list_times = QListWidget()
-        self.list_times.setMaximumHeight(120)
+        self.list_times.setFixedHeight(96)
         times_row.addWidget(self.list_times, 1)
 
-        times_btn_col = QVBoxLayout()
-        self.input_new_time = QLineEdit()
-        self.input_new_time.setPlaceholderText("HH:MM")
-        self.input_new_time.setMaximumWidth(80)
-        times_btn_col.addWidget(self.input_new_time)
+        times_ctrl = QVBoxLayout()
+        times_ctrl.setSpacing(4)
+        self.input_new_time = QTimeEdit()
+        self.input_new_time.setDisplayFormat("HH:mm")
+        self.input_new_time.setTime(QTime(6, 30))
+        self.input_new_time.setWrapping(True)
+        self.input_new_time.setFixedSize(96, 28)
+        self.input_new_time.setToolTip("输入 HH:MM，或用滚轮/上下方向键/右侧箭头调整时间")
+        times_ctrl.addWidget(self.input_new_time)
 
-        self.btn_add_time = QPushButton("+")
-        self.btn_add_time.setMaximumWidth(30)
+        times_btn_row = QHBoxLayout()
+        times_btn_row.setSpacing(4)
+        times_btn_row.addStretch()
+        self.btn_add_time = QPushButton("＋")
+        self.btn_add_time.setFixedSize(28, 28)
+        self.btn_add_time.setStyleSheet(compact_button_style())
+        self.btn_add_time.setToolTip("添加定时时间")
         self.btn_add_time.clicked.connect(self._on_add_time)
-        times_btn_col.addWidget(self.btn_add_time)
+        times_btn_row.addWidget(self.btn_add_time)
 
-        self.btn_del_time = QPushButton("-")
-        self.btn_del_time.setMaximumWidth(30)
+        self.btn_del_time = QPushButton("－")
+        self.btn_del_time.setFixedSize(28, 28)
+        self.btn_del_time.setStyleSheet(compact_button_style())
+        self.btn_del_time.setToolTip("删除选中的定时时间")
         self.btn_del_time.clicked.connect(self._on_del_time)
-        times_btn_col.addWidget(self.btn_del_time)
-        times_btn_col.addStretch()
-        times_row.addLayout(times_btn_col)
+        times_btn_row.addWidget(self.btn_del_time)
+        times_btn_row.addStretch()
+        times_ctrl.addLayout(times_btn_row)
+        times_ctrl.addStretch()
+        times_row.addLayout(times_ctrl)
         form.addRow("定时时间:", times_row)
 
         self.chk_login_on_launch = QCheckBox("程序启动时自动登录")
@@ -263,12 +279,15 @@ class NetAuthTab(QWidget):
         form.addRow("检测间隔:", self.input_check_interval)
 
         retry_row = QHBoxLayout()
+        retry_row.setSpacing(6)
         self.input_retry_times = QSpinBox()
         self.input_retry_times.setRange(1, 20)
         self.input_retry_times.setValue(3)
         self.input_retry_times.setSuffix(" 次")
         retry_row.addWidget(self.input_retry_times)
 
+        # 与前一个输入框保持间距，避免「重试间隔」标签紧贴上一个控件
+        retry_row.addSpacing(16)
         self.input_retry_interval = QSpinBox()
         self.input_retry_interval.setRange(1, 300)
         self.input_retry_interval.setValue(5)
@@ -277,17 +296,116 @@ class NetAuthTab(QWidget):
         retry_row.addWidget(self.input_retry_interval)
         form.addRow("失败重试:", retry_row)
 
-        layout.addWidget(box)
+        # ---- 当天流量刷新间隔（存 global.flow_refresh_interval，秒）----
+        self.input_flow_refresh_interval = QSpinBox()
+        self.input_flow_refresh_interval.setRange(10, 3600)
+        self.input_flow_refresh_interval.setValue(30)
+        self.input_flow_refresh_interval.setSuffix(" 秒")
+        self.input_flow_refresh_interval.setToolTip(
+            "当天流量的自动查询间隔（10–3600 秒），保存后立即生效"
+        )
+        form.addRow("流量刷新间隔:", self.input_flow_refresh_interval)
+
+        # ---- 流量告警规则（放在定时设置块内）----
+        self.chk_flow_alert_enabled = QCheckBox("启用流量告警")
+        self.chk_flow_alert_enabled.setChecked(True)
+        self.chk_flow_alert_enabled.setToolTip(
+            "关闭后仍按「流量刷新间隔」查询并显示流量，只是不弹气泡、不写告警日志"
+        )
+        form.addRow("", self.chk_flow_alert_enabled)
+
+        rules_row = QHBoxLayout()
+        rules_row.setSpacing(4)
+        self.list_alert_rules = QListWidget()
+        self.list_alert_rules.setFixedHeight(96)
+        rules_row.addWidget(self.list_alert_rules, 1)
+
+        rules_ctrl = QVBoxLayout()
+        rules_ctrl.setSpacing(4)
+        self.input_new_alert_rule = QSpinBox()
+        self.input_new_alert_rule.setRange(1, 99)
+        self.input_new_alert_rule.setValue(15)
+        self.input_new_alert_rule.setSuffix(" %")
+        self.input_new_alert_rule.setFixedSize(96, 28)
+        self.input_new_alert_rule.setToolTip("剩余百分比阈值（1–99）")
+        rules_ctrl.addWidget(self.input_new_alert_rule)
+
+        rules_btn_row = QHBoxLayout()
+        rules_btn_row.setSpacing(4)
+        rules_btn_row.addStretch()
+        self.btn_add_alert_rule = QPushButton("＋")
+        self.btn_add_alert_rule.setFixedSize(28, 28)
+        self.btn_add_alert_rule.setStyleSheet(compact_button_style())
+        self.btn_add_alert_rule.setToolTip("添加流量告警阈值")
+        self.btn_add_alert_rule.clicked.connect(self._on_add_alert_rule)
+        rules_btn_row.addWidget(self.btn_add_alert_rule)
+
+        self.btn_del_alert_rule = QPushButton("－")
+        self.btn_del_alert_rule.setFixedSize(28, 28)
+        self.btn_del_alert_rule.setStyleSheet(compact_button_style())
+        self.btn_del_alert_rule.setToolTip("删除选中的流量告警阈值")
+        self.btn_del_alert_rule.clicked.connect(self._on_del_alert_rule)
+        rules_btn_row.addWidget(self.btn_del_alert_rule)
+        rules_btn_row.addStretch()
+        rules_ctrl.addLayout(rules_btn_row)
+        rules_ctrl.addStretch()
+        rules_row.addLayout(rules_ctrl)
+        form.addRow("剩余阈值:", rules_row)
+
+        # 提示文字放在表单外，避免小屏换行时与列表重叠
+        box_layout.addLayout(form)
+
+        hint = QLabel("剩余 ≤ 阈值时托盘气泡提醒；每档每天一次，跨天/换账号重置")
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"font-size: 11px; color: {COLOR_TEXT_LIGHT};")
+        box_layout.addWidget(hint)
 
         btn_row = QHBoxLayout()
+        btn_row.addStretch()
         self.btn_save_schedule = QPushButton("保存定时设置")
         self.btn_save_schedule.clicked.connect(self._on_save_schedule)
         self.btn_save_schedule.setStyleSheet(success_button_style())
-        btn_row.addStretch()
         btn_row.addWidget(self.btn_save_schedule)
-        layout.addLayout(btn_row)
+        box_layout.addLayout(btn_row)
+        return box
 
-        layout.addStretch()
+    def _build_log_block(self):
+        box = QGroupBox("运行日志")
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(10, 14, 10, 8)
+        box_layout.setSpacing(4)
+
+        log_btn_row = QHBoxLayout()
+        self.btn_login = QPushButton("立即登录")
+        self.btn_login.clicked.connect(self._on_login)
+        self.btn_login.setStyleSheet(primary_button_style())
+        self.btn_logout = QPushButton("立即登出")
+        self.btn_logout.clicked.connect(self._on_logout)
+        self.btn_logout.setStyleSheet(danger_button_style())
+        # v1.0.2：新增网络检测按钮
+        self.btn_check_net = QPushButton("🌐 网络检测")
+        self.btn_check_net.clicked.connect(self._on_check_network)
+        log_btn_row.addWidget(self.btn_login)
+        log_btn_row.addWidget(self.btn_logout)
+        log_btn_row.addWidget(self.btn_check_net)
+        log_btn_row.addStretch()
+        # 外网联通状态标签（与按钮同行显示）
+        self.lbl_net_status = QLabel("外网: 检测中...")
+        self.lbl_net_status.setStyleSheet("font-size: 12px; color: #999999;")
+        log_btn_row.addWidget(self.lbl_net_status)
+        self.btn_clear_log = QPushButton("清空日志")
+        self.btn_clear_log.clicked.connect(self._on_clear_log)
+        log_btn_row.addWidget(self.btn_clear_log)
+        box_layout.addLayout(log_btn_row)
+
+        self.log_view = QTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setFont(_mono_font())
+        box_layout.addWidget(self.log_view, 1)
+
+        self.status_label = QLabel("状态: 空闲")
+        box_layout.addWidget(self.status_label)
+        return box
 
     # ---------------- 配置加载/保存 ----------------
     def _load_settings(self):
@@ -301,6 +419,55 @@ class NetAuthTab(QWidget):
         self.input_check_interval.setValue(self.config_manager.get_global("schedule_check_interval", 60))
         self.input_retry_times.setValue(self.config_manager.get_global("schedule_retry_times", 3))
         self.input_retry_interval.setValue(self.config_manager.get_global("schedule_retry_interval", 5))
+
+        # 加载流量刷新间隔与告警规则（同属定时设置块）
+        self.input_flow_refresh_interval.setValue(
+            self.config_manager.get_global("flow_refresh_interval", 30)
+        )
+        self.chk_flow_alert_enabled.setChecked(
+            self.config_manager.get_global("flow_alert_enabled", True)
+        )
+        self._set_alert_rules_ui(
+            self.config_manager.get_global(
+                "flow_alert_rules", FLOW_ALERT_RULES_DEFAULT
+            )
+        )
+
+    def reload_settings(self):
+        """重新加载定时设置、告警规则与账号列表（配置导入后调用）。"""
+        self._load_settings()
+        self._refresh_account_list()
+
+    def _set_alert_rules_ui(self, rules):
+        """按从高到低显示告警阈值列表，每个条目携带整数阈值。"""
+        self.list_alert_rules.clear()
+        clean = []
+        for rule in rules or []:
+            try:
+                value = int(rule)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= value <= 99 and value not in clean:
+                clean.append(value)
+        for value in sorted(clean, reverse=True):
+            item = QListWidgetItem(f"剩余 ≤ {value}%")
+            item.setData(Qt.UserRole, value)
+            self.list_alert_rules.addItem(item)
+
+    def _get_alert_rules_ui(self):
+        rules = []
+        for i in range(self.list_alert_rules.count()):
+            item = self.list_alert_rules.item(i)
+            value = item.data(Qt.UserRole)
+            if value is None:
+                import re
+                m = re.search(r"\d+", item.text())
+                value = int(m.group()) if m else None
+            if value is not None:
+                value = int(value)
+                if 1 <= value <= 99 and value not in rules:
+                    rules.append(value)
+        return rules
 
     def _refresh_account_list(self):
         # 临时阻塞 combo_active 的信号，防止 addItem 触发 _on_active_changed 导致递归
@@ -435,31 +602,33 @@ class NetAuthTab(QWidget):
         self.scheduler.logout_now()
 
     def _on_add_time(self):
-        t = self.input_new_time.text().strip()
-        # 简单格式校验
-        try:
-            parts = t.split(":")
-            if len(parts) != 2:
-                raise ValueError
-            h, m = int(parts[0]), int(parts[1])
-            if not (0 <= h <= 23 and 0 <= m <= 59):
-                raise ValueError
-        except ValueError:
-            QMessageBox.warning(self, "错误", "时间格式不正确，请使用 HH:MM 格式（如 06:31）")
-            return
-        formatted = f"{h:02d}:{m:02d}"
+        # QTimeEdit 自带格式与范围校验，直接读取规范化后的 HH:MM
+        formatted = self.input_new_time.time().toString("HH:mm")
         # 避免重复
         for i in range(self.list_times.count()):
             if self.list_times.item(i).text() == formatted:
                 QMessageBox.information(self, "提示", "该时间已存在")
                 return
         self.list_times.addItem(QListWidgetItem(formatted))
-        self.input_new_time.clear()
 
     def _on_del_time(self):
         row = self.list_times.currentRow()
         if row >= 0:
             self.list_times.takeItem(row)
+
+    def _on_add_alert_rule(self):
+        value = self.input_new_alert_rule.value()
+        rules = self._get_alert_rules_ui()
+        if value in rules:
+            QMessageBox.information(self, "提示", "该阈值已存在")
+            return
+        rules.append(value)
+        self._set_alert_rules_ui(rules)
+
+    def _on_del_alert_rule(self):
+        row = self.list_alert_rules.currentRow()
+        if row >= 0:
+            self.list_alert_rules.takeItem(row)
 
     def _on_save_schedule(self):
         times = []
@@ -469,6 +638,11 @@ class NetAuthTab(QWidget):
             QMessageBox.warning(self, "错误", "请至少添加一个定时时间")
             return
 
+        rules = self._get_alert_rules_ui()
+        if not rules and self.chk_flow_alert_enabled.isChecked():
+            QMessageBox.warning(self, "错误", "请至少添加一个流量告警阈值")
+            return
+
         self.config_manager.set_global("schedule_enabled", self.chk_schedule_enabled.isChecked())
         self.config_manager.set_global("schedule_times", times)
         self.config_manager.set_global("schedule_login_on_launch", self.chk_login_on_launch.isChecked())
@@ -476,11 +650,17 @@ class NetAuthTab(QWidget):
         self.config_manager.set_global("schedule_check_interval", self.input_check_interval.value())
         self.config_manager.set_global("schedule_retry_times", self.input_retry_times.value())
         self.config_manager.set_global("schedule_retry_interval", self.input_retry_interval.value())
+        self.config_manager.set_global(
+            "flow_refresh_interval", self.input_flow_refresh_interval.value()
+        )
+        self.config_manager.set_global("flow_alert_enabled", self.chk_flow_alert_enabled.isChecked())
+        self.config_manager.set_global("flow_alert_rules", rules)
 
-        # 重启调度器以应用新配置
+        # 重启调度器以应用新配置；流量监控改用信号通知新间隔
         self.scheduler.stop()
         self.scheduler.start()
-        QMessageBox.information(self, "成功", "定时设置已保存并生效")
+        self.flow_interval_changed.emit(self.input_flow_refresh_interval.value())
+        QMessageBox.information(self, "成功", "定时设置与流量告警规则已保存并生效")
 
     def _on_clear_log(self):
         self.logs.clear()
@@ -544,3 +724,7 @@ class NetAuthTab(QWidget):
         if len(self.logs) > 2000:
             self.logs = self.logs[-1000:]
         self.log_view.append(message)
+
+    def append_log(self, message):
+        """追加一条已带时间戳的日志（供 FlowMonitor 调用）。"""
+        self._on_log_message("", message)

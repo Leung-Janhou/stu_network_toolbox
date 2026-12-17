@@ -17,6 +17,7 @@ import os
 import sys
 import json
 import socket
+import time
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal, QTimer
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout,
     QLabel, QLineEdit, QSpinBox, QCheckBox, QPushButton, QFileDialog,
     QGroupBox, QTextEdit, QTabWidget, QMessageBox, QListWidget,
-    QListWidgetItem, QSplitter, QDialog, QFrame, QComboBox,
+    QListWidgetItem, QSplitter, QDialog, QFrame, QComboBox, QScrollArea,
 )
 
 from config import (ConfigManager, EXPORTABLE_MODULES,
@@ -35,8 +36,10 @@ from sshfs_mount.manager import MountManager
 from smb_mount.manager import SmbMountManager
 from net_auth.scheduler import AuthScheduler
 from net_auth.auth_worker import STATUS_SUCCESS, STATUS_FAILED, STATUS_AUTHENTICATING, STATUS_IDLE
+from net_auth.flow_monitor import FlowMonitor
 from tabs.ssh_tunnel_tab import SshTunnelTab
 from tabs.net_auth_tab import NetAuthTab
+from tabs.flow_widget import FlowPanel
 from tabs.sshfs_mount_tab import SshfsMountTab
 from tabs.smb_mount_tab import SmbMountTab
 from theme import (
@@ -185,6 +188,9 @@ LINKAGE_STEPS = [
     ("mount", "SSHFS 挂载"),
 ]
 
+# 流量查询失败后自动尝试登录的最小间隔（秒），避免失败时每 30 秒反复登录
+FLOW_AUTO_LOGIN_COOLDOWN = 120
+
 
 class MainWindow(QMainWindow):
     """主窗口"""
@@ -199,12 +205,20 @@ class MainWindow(QMainWindow):
         self._force_quit = False
         self._logs = []  # 全局联动日志
         self._linkage_pending_steps = None  # 当前联动待执行步骤
+        self._flow_last_login_attempt = 0.0  # 流量失败触发登录的上次时间（monotonic）
+        self._flow_login_cooldown = FLOW_AUTO_LOGIN_COOLDOWN
+        self._flow_login_attempted = False  # 当前连续失败期间是否已经借登录补救过
+        self._flow_login_ready_at = time.monotonic() + 5.0  # 启动后先让既有自动登录跑
 
         # 初始化各 manager
         self.tunnel_manager = TunnelManager(config_manager)
         self.mount_manager = MountManager(config_manager)
         self.smb_manager = SmbMountManager(config_manager)
         self.scheduler = AuthScheduler(config_manager)
+        flow_interval_s = config_manager.get_global("flow_refresh_interval", 30)
+        self.flow_monitor = FlowMonitor(
+            config_manager, parent=self, interval_ms=max(10, int(flow_interval_s)) * 1000
+        )
 
         # 应用 ssh / sshfs 路径配置
         ssh_bin = config_manager.get_global("ssh_path", "")
@@ -215,7 +229,7 @@ class MainWindow(QMainWindow):
             self.mount_manager.set_sshfs_path(sshfs)
 
         self.setWindowTitle(f"{APP_NAME} ({APP_PLATFORM}) · by Leung Janhou")
-        self.resize(1000, 720)
+        self.resize(1180, 860)
 
         # v1.0.2：加载校徽水印背景（如 watermark.png 不存在则为 None）
         # 水印由 WatermarkWidget（central widget）绘制，不依赖 QMainWindow.paintEvent
@@ -231,14 +245,100 @@ class MainWindow(QMainWindow):
         # 信号连接：认证成功 → 自动启动隧道和挂载
         self.scheduler.auth_result.connect(self._on_auth_result)
 
+        # 流量监控信号 → 主页/校园网页的流量面板、日志与托盘气泡
+        self._connect_flow_signals()
+
         # 启动调度器（校园网认证定时任务）
         self.scheduler.start()
+
+        # 启动流量监控（默认每 30 秒查询；最小化到托盘后仍继续）
+        self.flow_monitor.start()
 
         # 启动 IP 检测定时器
         self.ip_timer = QTimer(self)
         self.ip_timer.timeout.connect(self._check_campus_ip)
         self.ip_timer.start(10000)  # 每 10 秒检测一次
         self._check_campus_ip()  # 立即检测一次
+
+    @staticmethod
+    def _wrap_scroll(widget):
+        """把页面放进透明滚动区：小屏幕/全屏时内容可滚动而不被挤压重叠。"""
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; } "
+            "QScrollArea > QWidget > QWidget { background: transparent; } "
+            "QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; }"
+        )
+        scroll.setWidget(widget)
+        return scroll
+
+    def _connect_flow_signals(self):
+        """连接 FlowMonitor 与主页/校园网页的流量面板、日志、托盘。"""
+        self.home_flow_panel.refresh_requested.connect(self.flow_monitor.refresh)
+        self.net_auth_tab.flow_refresh_requested.connect(self.flow_monitor.refresh)
+        self.net_auth_tab.flow_interval_changed.connect(
+            self.flow_monitor.set_interval_seconds
+        )
+        for panel in (self.home_flow_panel, self.net_auth_tab.flow_panel):
+            self.flow_monitor.query_started.connect(panel.on_query_started)
+            self.flow_monitor.query_finished.connect(panel.on_query_finished)
+            self.flow_monitor.flow_updated.connect(panel.on_flow_updated)
+            self.flow_monitor.flow_failed.connect(panel.on_flow_failed)
+        self.flow_monitor.log_message.connect(self.net_auth_tab.append_log)
+        self.flow_monitor.linkage_log.connect(self._log)
+        self.flow_monitor.alert_triggered.connect(self._on_flow_alert)
+        self.flow_monitor.flow_updated.connect(self._on_flow_recovered)
+        self.flow_monitor.flow_failed.connect(self._on_flow_failed_for_login)
+        self.scheduler.auth_result.connect(self._on_flow_auth_result)
+
+    def _on_flow_alert(self, title, message):
+        """流量阈值告警：托盘气泡通知（日志由 FlowMonitor 同步发出）。"""
+        self.tray_icon.show_message(title, message)
+
+    def _on_flow_auth_result(self, success, message):
+        """校园网认证成功后立即刷新一次流量。"""
+        if success:
+            self.flow_monitor.refresh()
+
+    def _on_flow_recovered(self, info):
+        """流量查询恢复正常：允许下一次失败时再次尝试登录补救。"""
+        self._flow_login_attempted = False
+
+    def _on_flow_failed_for_login(self, message, not_authenticated):
+        """流量查询失败时，借助现有登录流程尝试恢复网络。
+
+        - 复用 scheduler.login_now / do_login，不另写登录实现；
+        - 用户刚刚主动登出（manual_logout）时不自动登录，避免登出后立刻被登录回去；
+        - 登录/登出线程正在运行时跳过；
+        - 一次连续失败期间只尝试一次，两次尝试至少间隔 120 秒，防止循环登录。
+        """
+        if self.scheduler.manual_logout:
+            return
+        worker = getattr(self.scheduler, "current_worker", None)
+        if worker is not None and worker.isRunning():
+            return
+        logout_worker = getattr(self.scheduler, "logout_worker", None)
+        if logout_worker is not None and logout_worker.isRunning():
+            return
+
+        account = self.config_manager.get_active_account()
+        if not account or not account.get("enabled", True):
+            return
+
+        now = time.monotonic()
+        if now < self._flow_login_ready_at:
+            return
+        if self._flow_login_attempted:
+            return
+        if now - self._flow_last_login_attempt < self._flow_login_cooldown:
+            return
+        self._flow_login_attempted = True
+        self._flow_last_login_attempt = now
+        self._log("[流量] 查询失败，尝试重新登录校园网...")
+        self.scheduler.login_now()
 
     # ---------------- UI 构建 ----------------
     def _build_ui(self):
@@ -295,22 +395,25 @@ class MainWindow(QMainWindow):
         # 主窗口页（作为第一个 Tab，包含状态总览卡片 + 联动日志）
         self.overview_tab = QWidget()
         self._build_overview_tab(self.overview_tab)
-        self.tabs.addTab(self.overview_tab, "🏠 主窗口")
+        self.tabs.addTab(self._wrap_scroll(self.overview_tab), "🏠 主窗口")
 
         self.net_auth_tab = NetAuthTab(self.config_manager, self.scheduler)
         self.ssh_tunnel_tab = SshTunnelTab(self.config_manager, self.tunnel_manager)
         self.sshfs_mount_tab = SshfsMountTab(self.config_manager, self.mount_manager)
         self.smb_mount_tab = SmbMountTab(self.config_manager, self.smb_manager)
         self.tabs.addTab(self.net_auth_tab, "校园网认证")
-        self.tabs.addTab(self.ssh_tunnel_tab, "SSH 隧道")
-        self.tabs.addTab(self.sshfs_mount_tab, "SSHFS 挂载")
-        self.tabs.addTab(self.smb_mount_tab, "SMB 挂载")
+        self._ssh_tunnel_scroll = self._wrap_scroll(self.ssh_tunnel_tab)
+        self._sshfs_mount_scroll = self._wrap_scroll(self.sshfs_mount_tab)
+        self._smb_mount_scroll = self._wrap_scroll(self.smb_mount_tab)
+        self.tabs.addTab(self._ssh_tunnel_scroll, "SSH 隧道")
+        self.tabs.addTab(self._sshfs_mount_scroll, "SSHFS 挂载")
+        self.tabs.addTab(self._smb_mount_scroll, "SMB 挂载")
 
         # 设置页
         settings_tab = QWidget()
         settings_layout = QVBoxLayout(settings_tab)
         self._build_settings_form(settings_layout)
-        self.tabs.addTab(settings_tab, "设置")
+        self.tabs.addTab(self._wrap_scroll(settings_tab), "设置")
 
         main_layout.addWidget(self.tabs, 1)
 
@@ -434,20 +537,31 @@ class MainWindow(QMainWindow):
         btn_linkage_big.setMinimumHeight(40)
         layout.addWidget(btn_linkage_big, 0, Qt.AlignCenter)
 
-        # 联动日志区
+        # 底部：左侧流量（1/3），右侧联动日志（2/3）
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(10)
+
+        self.home_flow_panel = FlowPanel(show_details=False)
+        bottom_row.addWidget(self.home_flow_panel, 1)
+
+        log_area = QVBoxLayout()
+        log_area.setSpacing(4)
         log_label = QLabel("📜 联动日志（含模块状态描述）：")
         log_label.setStyleSheet(
             f"font-size: 13px; font-weight: bold; padding-top: 6px; "
             f"color: {COLOR_TEXT};"
         )
-        layout.addWidget(log_label)
+        log_area.addWidget(log_label)
 
         self.linkage_log_view = QTextEdit()
         self.linkage_log_view.setReadOnly(True)
         mono_font = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         mono_font.setPointSize(9)
         self.linkage_log_view.setFont(mono_font)
-        layout.addWidget(self.linkage_log_view, 1)
+        log_area.addWidget(self.linkage_log_view, 1)
+        bottom_row.addLayout(log_area, 2)
+
+        layout.addLayout(bottom_row, 1)
 
         # 底部说明
         footer = QLabel(
@@ -710,6 +824,17 @@ class MainWindow(QMainWindow):
         self.combo_duplicate_launch.addItem("弹窗提示已在运行", "notify")
         form.addRow("重复启动时:", self.combo_duplicate_launch)
 
+        # 流量接口 TLS 回退开关（Linux 证书链不完整时的兜底）
+        self.chk_flow_tls_fallback = QCheckBox(
+            "流量接口证书校验失败时允许跳过校验重试（日志会明确标注）"
+        )
+        self.chk_flow_tls_fallback.setChecked(True)
+        self.chk_flow_tls_fallback.setToolTip(
+            "Linux 下 a.stu.edu.cn 只下发叶子证书，部分发行版会校验失败；\n"
+            "开启后自动重试一次禁用校验的请求并在日志标注，关闭则严格校验、失败即报错"
+        )
+        form.addRow("", self.chk_flow_tls_fallback)
+
         # ssh 命令路径
         ssh_row = QHBoxLayout()
         self.input_ssh_path = QLineEdit()
@@ -794,6 +919,9 @@ class MainWindow(QMainWindow):
             g.get("duplicate_launch_action", "activate")
         )
         self.combo_duplicate_launch.setCurrentIndex(max(idx, 0))
+
+        # 流量接口 TLS 回退开关
+        self.chk_flow_tls_fallback.setChecked(g.get("flow_tls_fallback", True))
 
         # 加载校园网 IP 白名单
         self.list_campus_ips.clear()
@@ -1111,6 +1239,11 @@ class MainWindow(QMainWindow):
             "duplicate_launch_action", self.combo_duplicate_launch.currentData()
         )
 
+        # 流量接口 TLS 回退开关
+        self.config_manager.set_global(
+            "flow_tls_fallback", self.chk_flow_tls_fallback.isChecked()
+        )
+
         # 校园网 IP 白名单
         ips = []
         for i in range(self.list_campus_ips.count()):
@@ -1262,8 +1395,8 @@ class MainWindow(QMainWindow):
         try:
             # 重新加载设置页
             self._load_settings()
-            # 重新加载三个标签页的列表
-            self.net_auth_tab._refresh_account_list()
+            # 重新加载标签页的列表（校园网页同时刷新定时设置/告警规则）
+            self.net_auth_tab.reload_settings()
             self.ssh_tunnel_tab._refresh_tunnel_list()
             self.sshfs_mount_tab._refresh_mount_list()
             self.smb_mount_tab._refresh_mount_list()
@@ -1360,7 +1493,7 @@ class MainWindow(QMainWindow):
         tunnels = self.config_manager.get_tunnels()
         if not tunnels:
             QMessageBox.warning(self, "提示", "请先在「SSH 隧道」标签页配置隧道")
-            self.tabs.setCurrentWidget(self.ssh_tunnel_tab)
+            self.tabs.setCurrentWidget(self._ssh_tunnel_scroll)
             return
         self._log(f"[主页] 启动所有 SSH 隧道（共 {len(tunnels)} 条）")
         self.tunnel_manager.start_all()
@@ -1382,7 +1515,7 @@ class MainWindow(QMainWindow):
         mounts = self.config_manager.get_mounts()
         if not mounts:
             QMessageBox.warning(self, "提示", "请先在「SSHFS 挂载」标签页配置挂载")
-            self.tabs.setCurrentWidget(self.sshfs_mount_tab)
+            self.tabs.setCurrentWidget(self._sshfs_mount_scroll)
             return
         self._log(f"[主页] 启动所有 SSHFS 挂载（共 {len(mounts)} 条）")
         self.mount_manager.start_all()
@@ -1404,7 +1537,7 @@ class MainWindow(QMainWindow):
         smb_mounts = self.config_manager.get_smb_mounts()
         if not smb_mounts:
             QMessageBox.warning(self, "提示", "请先在「SMB 挂载」标签页配置挂载")
-            self.tabs.setCurrentWidget(self.smb_mount_tab)
+            self.tabs.setCurrentWidget(self._smb_mount_scroll)
             return
         self._log(f"[主页] 启动所有 SMB 挂载（共 {len(smb_mounts)} 条）")
         self.smb_manager.start_all()
@@ -1463,6 +1596,10 @@ class MainWindow(QMainWindow):
         try:
             if hasattr(self, "net_check_timer"):
                 self.net_check_timer.stop()
+        except Exception:
+            pass
+        try:
+            self.flow_monitor.stop()
         except Exception:
             pass
         try:
