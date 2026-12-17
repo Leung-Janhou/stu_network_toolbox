@@ -1,6 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 # 作者 Author: Leung Janhou (Liang Renhao 梁仁豪)  |  Copyright (c) 2026 Leung Janhou. All rights reserved.
-"""PyInstaller 打包配置脚本 - 汕头大学网络工具箱 v1.0.4（目录模式 --onedir）
+"""PyInstaller 打包配置脚本 - 汕头大学网络工具箱 v1.0.5（目录模式 --onedir）
+
+v1.0.5 更新：
+- 新增当天已用流量实时查询（每 30 秒自动刷新 + 手动刷新）
+- 新增托盘气泡流量告警，剩余百分比阈值（默认 20/10/5）可在定时设置块增删配置
+- 校园网页改为四块布局（账号配置/定时设置/流量/日志），主页日志区新增流量块
 
 v1.0.4 更新：
 - 清除全部内置默认配置（服务器地址/账号等），首次使用按 README「配置说明」填写
@@ -59,17 +64,27 @@ a = Analysis(
         'PySide6.QtWidgets',
         'PySide6.QtCore',
         'PySide6.QtGui',
+        'PySide6.QtNetwork',
         # 子模块确保被收集
         'ssh_tunnel.worker',
         'ssh_tunnel.manager',
         'net_auth.auth_worker',
         'net_auth.scheduler',
         'net_auth.net_monitor',
+        'net_auth.flow_query',
+        'net_auth.flow_monitor',
         'sshfs_mount.worker',
         'sshfs_mount.manager',
+        'smb_service.worker',
+        'smb_service.manager',
+        'smb_connection.worker',
+        'smb_connection.manager',
         'tabs.ssh_tunnel_tab',
         'tabs.net_auth_tab',
+        'tabs.flow_widget',
         'tabs.sshfs_mount_tab',
+        'tabs.smb_tab',
+        'tabs.smb_connection_tab',
     ],
     hookspath=[],
     hooksconfig={},
