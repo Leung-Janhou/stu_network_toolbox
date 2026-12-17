@@ -16,7 +16,9 @@ stu_network_toolbox/
 ├── net_auth/            # 校园网认证模块
 │   ├── auth_worker.py   #   HTTP 认证请求工作线程
 │   ├── scheduler.py     #   定时调度器
-│   └── net_monitor.py   #   网络连通性检测
+│   ├── net_monitor.py   #   网络连通性检测
+│   ├── flow_query.py    #   当天流量查询与 HTML 解析
+│   └── flow_monitor.py  #   流量定时查询与低流量告警
 ├── ssh_tunnel/          # SSH 隧道模块
 │   ├── manager.py       #   多隧道统一管理
 │   └── worker.py        #   plink 进程管理（单隧道工作线程）
@@ -24,6 +26,8 @@ stu_network_toolbox/
 │   ├── manager.py       #   多挂载统一管理
 │   └── worker.py        #   sshfs-win.exe 进程管理
 ├── tabs/                # 各功能标签页 UI
+│   └── flow_widget.py   #   主页/校园网页共享的流量面板
+├── tests/               # 离线单元测试（python -m unittest discover -s tests）
 ├── plink.exe            # PuTTY plink（内置 SSH 客户端，随包分发）
 ├── icon.ico / watermark.png          # 应用图标与校徽水印
 ├── build.spec           # PyInstaller 打包配置（--onedir）
